@@ -41,7 +41,7 @@ import {
 import type { AutoContinue } from "./auto-continue.ts";
 import { wireAutoContinue } from "./auto-continue-wiring.ts";
 import { Backend, LEDGER_BATCH_SIZE } from "./backend.ts";
-import { ClaudeLLM, DEFAULT_MODEL } from "./claude-llm.ts";
+import { createLlmFor } from "./llm-profiles.ts";
 import { createSttFor, resolveSttProfile } from "./stt-profiles.ts";
 import { QwenTTS } from "./qwen-tts.ts";
 import { createTtsFor, resolveTtsProfile } from "./tts-profiles.ts";
@@ -165,7 +165,15 @@ export default defineAgent({
     await ctx.connect();
     const metadata = loadDispatchMetadata(ctx.job.metadata);
     const dispatched = isDispatched(ctx.job.metadata);
-    const model = metadata.llm ?? DEFAULT_MODEL;
+    // The hooks reach `ledger` and `autoContinue` only once a reply streams, after both exist.
+    const tutorLlm = createLlmFor(metadata.llm, {
+      onCompletion: (id, text, info) => {
+        ledger.completion(id, text);
+        autoContinue?.turnWritten(text, info.toolCalls);
+      },
+      maxTokens: metadata.autoContinue ? CHUNK_MAX_TOKENS : undefined,
+    });
+    const model = tutorLlm.model;
     // The learner's customization of the version, if any: per stage, a profile and its options.
     const voiceChoice = sessionVoice(metadata);
     const ttsProfile = resolveTtsProfile(voiceChoice.tts.profile);
@@ -254,14 +262,7 @@ export default defineAgent({
     const agent = new TutorAgent(
       {
         instructions: metadata.instructions,
-        llm: new ClaudeLLM({
-          model,
-          onCompletion: (id, text, info) => {
-            ledger.completion(id, text);
-            autoContinue?.turnWritten(text, info.toolCalls);
-          },
-          maxTokens: metadata.autoContinue ? CHUNK_MAX_TOKENS : undefined,
-        }),
+        llm: tutorLlm,
         tools: {
           ...(backend ? { add_words_to_collection: saveWordsTool(backend) } : {}),
           ...(metadata.autoContinue ? { lesson_complete: lessonCompleteTool({

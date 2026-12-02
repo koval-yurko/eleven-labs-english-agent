@@ -36,6 +36,10 @@ import {
   TTS_PROFILES,
 } from "./tts-profiles.ts";
 import { sessionVoice } from "./overrides.ts";
+import { OpenAiCompatLLM } from "./openai-compat-llm.ts";
+import { LLM_PROFILES, resolveLlmProfile } from "./llm-profiles.ts";
+import { llm as lkllm } from "@livekit/agents";
+import { z } from "zod";
 import { splitOptions } from "./profile-options.ts";
 
 const failures: string[] = [];
@@ -1100,6 +1104,82 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
   ]);
   ok(`voicebox ws: a main-server refusal fails at once with its reason (${Date.now() - t1}ms)`, ttsErrors.some((m) => m.includes("1008") && m.includes("runs on the worker")) && Date.now() - t1 < 4000);
   await vb.close();
+  server.close();
+}
+
+// LLM registry: a profile key, any claude-* id (every existing version) and an unknown id.
+{
+  const claude = resolveLlmProfile("claude-sonnet-4-6");
+  eq("llm: a claude id stays Claude on that model", [claude.id, claude.fellBack, claude.profile.label], ["claude-sonnet-4-6", false, "Claude (claude-sonnet-4-6)"]);
+  ok("llm: a custom key resolves to its profile", resolveLlmProfile("custom-qwen3-32b").profile === LLM_PROFILES["custom-qwen3-32b"]);
+  const unknown = resolveLlmProfile("gpt-nope");
+  eq("llm: an unknown id falls back to Claude on DEFAULT_MODEL", [unknown.id, unknown.fellBack], [DEFAULT_MODEL, true]);
+  eq("llm: no id is the default, not a fallback", [resolveLlmProfile(undefined).id, resolveLlmProfile(undefined).fellBack], [DEFAULT_MODEL, false]);
+}
+
+// OpenAiCompatLLM against a fake Chat Completions SSE server: text, a tool call split over chunks,
+// usage, onCompletion, max_tokens and tools in the request, and a 400 that fails without a retry.
+{
+  const bodies: Record<string, unknown>[] = [];
+  const auths: (string | undefined)[] = [];
+  const sse = (o: unknown) => `data: ${JSON.stringify(o)}\n\n`;
+  const server = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c: Buffer) => (raw += c.toString()));
+    req.on("end", () => {
+      bodies.push(JSON.parse(raw) as Record<string, unknown>);
+      auths.push(req.headers.authorization);
+      if (bodies.length > 1) {
+        res.writeHead(400).end('{"error":"bad model"}');
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      // One event split across two writes: the parser must buffer a partial line.
+      const first = sse({ id: "req-1", choices: [{ delta: { role: "assistant", content: "Hel" } }] });
+      res.write(first.slice(0, 20));
+      setTimeout(() => {
+        res.write(first.slice(20));
+        res.write(sse({ id: "req-1", choices: [{ delta: { content: "lo." } }] }));
+        res.write(sse({ id: "req-1", choices: [{ delta: { tool_calls: [{ index: 0, id: "call-1", type: "function", function: { name: "lesson_complete", arguments: "" } }] } }] }));
+        res.write(sse({ id: "req-1", choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: "{}" } }] } }] }));
+        res.write(sse({ id: "req-1", choices: [{ delta: {}, finish_reason: "tool_calls" }] }));
+        res.write(sse({ id: "req-1", choices: [], usage: { prompt_tokens: 50, completion_tokens: 7, prompt_tokens_details: { cached_tokens: 32 } } }));
+        res.end("data: [DONE]\n\n");
+      }, 20);
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+
+  const completions: [string, string, number][] = [];
+  const model = new OpenAiCompatLLM({
+    baseUrl: `http://127.0.0.1:${port}/v1/`,
+    model: "Qwen/Qwen3-32B",
+    apiKey: "llm-key",
+    maxTokens: 400,
+    onCompletion: (id, text, info) => completions.push([id, text, info.toolCalls]),
+  });
+  const llmErrors: string[] = [];
+  model.on("error", (e: { error?: Error }) => llmErrors.push(e.error?.message ?? String(e)));
+  const chatCtx = lkllm.ChatContext.empty();
+  chatCtx.addMessage({ role: "system", content: "You are a tutor." });
+  chatCtx.addMessage({ role: "user", content: "Hi" });
+  const toolCtx = { lesson_complete: lkllm.tool({ description: "End the lesson.", parameters: z.object({}), execute: async () => undefined }) };
+  const got = await model.chat({ chatCtx, toolCtx }).collect();
+  eq("openai-compat: streamed text", got.text, "Hello.");
+  eq("openai-compat: a tool call joined from its pieces", got.toolCalls.map((c) => [c.callId, c.name, c.args]), [["call-1", "lesson_complete", "{}"]]);
+  eq("openai-compat: usage", [got.usage?.promptTokens, got.usage?.completionTokens, got.usage?.promptCachedTokens], [50, 7, 32]);
+  eq("openai-compat: onCompletion gets the whole reply", completions, [["req-1", "Hello.", 1]]);
+  const sent = bodies[0]!;
+  eq("openai-compat: model, max_tokens and stream usage go out", [sent.model, sent.max_tokens, sent.stream, sent.stream_options], ["Qwen/Qwen3-32B", 400, true, { include_usage: true }]);
+  eq("openai-compat: messages in OpenAI format", sent.messages, [{ role: "system", content: "You are a tutor." }, { role: "user", content: "Hi" }]);
+  eq("openai-compat: tools as functions", (sent.tools as { function: { name: string } }[]).map((t) => t.function.name), ["lesson_complete"]);
+  eq("openai-compat: the key goes out as a Bearer header", auths[0], "Bearer llm-key");
+
+  // The framework reports a failed stream as an `error` event on the LLM, not as a rejection.
+  await model.chat({ chatCtx }).collect().catch(() => undefined);
+  ok(`openai-compat: a 400 fails with its status (${llmErrors.join(" | ")})`, llmErrors.some((m) => m.includes("HTTP 400")));
+  eq("openai-compat: a 400 is not retried", bodies.length, 2);
   server.close();
 }
 

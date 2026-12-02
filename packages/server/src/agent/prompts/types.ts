@@ -60,7 +60,10 @@ export interface PromptVersion {
   prompt: string;
   /** One-line note shown in the UI version picker (defaults to `version`). */
   label?: string;
-  /** LLM id baked into the agent. Defaults to DEFAULT_LLM (see ./index.ts). */
+  /**
+   * LLM id baked into the agent. Defaults to DEFAULT_LLM (see ./index.ts). LiveKit: a `claude-*`
+   * model id, or a key of `LLM_PROFILES` in `services/voice-worker/src/llm-profiles.ts`.
+   */
   llm?: string;
   /**
    * LiveKit only: the worker's TTS profile for this version (a key of `TTS_PROFILES` in

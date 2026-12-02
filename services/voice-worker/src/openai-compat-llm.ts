@@ -1,0 +1,209 @@
+/**
+ * An `llm.LLM` over any OpenAI Chat Completions endpoint (vLLM, SGLang, Ollama, OpenAI itself):
+ * `POST {baseUrl}/chat/completions` with `stream: true`, read as SSE. The same structure as
+ * `ClaudeLLM` — text and tool-call chunks into the queue, a usage chunk at the end, `retryable`
+ * false after the first token, and the `onCompletion` / `maxTokens` options `agent.ts` uses.
+ * docs/2026-12-02-livekit-own-llm-stt-tts-endpoints.md §1.3 (option B).
+ *
+ * The chat context goes out in LiveKit's own OpenAI format (`chatCtx.toProviderFormat("openai")`).
+ * No cache markers: vLLM and SGLang cache prefixes on their own.
+ */
+import {
+  APIConnectionError,
+  APIStatusError,
+  APITimeoutError,
+  DEFAULT_API_CONNECT_OPTIONS,
+  llm,
+  type APIConnectOptions,
+  type ChatContext,
+  type ToolChoice,
+  type ToolContextLike,
+} from "@livekit/agents";
+import type { ClaudeLLMOptions } from "./claude-llm.ts";
+
+export interface OpenAiCompatLLMOptions extends Pick<ClaudeLLMOptions, "maxTokens" | "onCompletion"> {
+  /** The API root, e.g. `http://gpu-box:8000/v1`; `/chat/completions` is appended. */
+  baseUrl: string;
+  model: string;
+  /** Sent as `Authorization: Bearer`; a local endpoint often needs none. */
+  apiKey?: string;
+}
+
+interface ToolCallDelta {
+  index: number;
+  id?: string;
+  function?: { name?: string; arguments?: string };
+}
+
+interface ChatCompletionChunk {
+  id?: string;
+  choices?: { delta?: { content?: string | null; tool_calls?: ToolCallDelta[] } }[];
+  usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } } | null;
+}
+
+export class OpenAiCompatLLM extends llm.LLM {
+  readonly #opts: OpenAiCompatLLMOptions;
+
+  constructor(opts: OpenAiCompatLLMOptions) {
+    super();
+    this.#opts = { ...opts, baseUrl: opts.baseUrl.replace(/\/+$/, "") };
+  }
+
+  label(): string {
+    return "tutor.OpenAiCompatLLM";
+  }
+
+  override get model(): string {
+    return this.#opts.model;
+  }
+
+  override get provider(): string {
+    return "openai-compat";
+  }
+
+  chat({
+    chatCtx,
+    toolCtx: toolCtxInput,
+    connOptions = DEFAULT_API_CONNECT_OPTIONS,
+    toolChoice,
+  }: {
+    chatCtx: ChatContext;
+    toolCtx?: ToolContextLike;
+    connOptions?: APIConnectOptions;
+    parallelToolCalls?: boolean;
+    toolChoice?: ToolChoice;
+    extraKwargs?: Record<string, unknown>;
+  }): llm.LLMStream {
+    const toolCtx = llm.toToolContext(toolCtxInput);
+    const tools = toolCtx
+      ? llm.sortedToolEntries(toolCtx).map(([name, tool]) => ({
+          type: "function" as const,
+          function: {
+            name,
+            description: tool.description ?? "",
+            parameters: tool.parameters ? llm.toJsonSchema(tool.parameters, false) : { type: "object", properties: {} },
+          },
+        }))
+      : [];
+    const body: Record<string, unknown> = {
+      model: this.#opts.model,
+      stream: true,
+      stream_options: { include_usage: true },
+      ...(this.#opts.maxTokens ? { max_tokens: this.#opts.maxTokens } : {}),
+    };
+    if (tools.length > 0 && toolChoice !== "none") {
+      body.tools = tools;
+      if (toolChoice) body.tool_choice = toolChoice;
+    }
+    return new OpenAiCompatLLMStream(this, this.#opts, body, chatCtx, toolCtx, connOptions);
+  }
+}
+
+class OpenAiCompatLLMStream extends llm.LLMStream {
+  readonly #opts: OpenAiCompatLLMOptions;
+  readonly #body: Record<string, unknown>;
+
+  constructor(
+    llmInst: OpenAiCompatLLM,
+    opts: OpenAiCompatLLMOptions,
+    body: Record<string, unknown>,
+    chatCtx: ChatContext,
+    toolCtx: llm.ToolContext | undefined,
+    connOptions: APIConnectOptions,
+  ) {
+    super(llmInst, { chatCtx, toolCtx, connOptions });
+    this.#opts = opts;
+    this.#body = body;
+  }
+
+  protected override async run(): Promise<void> {
+    let retryable = true;
+    let requestId = "";
+    let text = "";
+    let usage: ChatCompletionChunk["usage"];
+    // A tool call arrives in pieces keyed by `index`; it is complete only when the stream ends.
+    const calls = new Map<number, { id: string; name: string; args: string }>();
+
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(), this.connOptions.timeoutMs);
+    try {
+      const messages = await this.chatCtx.toProviderFormat("openai", false);
+      const res = await fetch(`${this.#opts.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(this.#opts.apiKey ? { authorization: `Bearer ${this.#opts.apiKey}` } : {}),
+        },
+        body: JSON.stringify({ ...this.#body, messages }),
+        signal: AbortSignal.any([this.abortController.signal, timeout.signal]),
+      });
+      // The timeout covers the wait for the first byte, not a long reply.
+      clearTimeout(timer);
+      if (!res.ok || !res.body) {
+        const detail = await res.text().catch(() => "");
+        throw new APIStatusError({
+          message: `OpenAiCompatLLM: HTTP ${res.status} ${detail.slice(0, 300)}`,
+          options: { statusCode: res.status, body: { detail }, retryable: res.status === 429 || res.status >= 500 },
+        });
+      }
+
+      let buffer = "";
+      const decoder = new TextDecoder();
+      for await (const bytes of res.body) {
+        buffer += decoder.decode(bytes, { stream: true });
+        let newline: number;
+        while ((newline = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, newline).trim();
+          buffer = buffer.slice(newline + 1);
+          if (!line.startsWith("data:")) continue;
+          const data = line.slice(5).trim();
+          if (data === "[DONE]") continue;
+          const chunk = JSON.parse(data) as ChatCompletionChunk;
+          requestId ||= chunk.id ?? "";
+          if (chunk.usage) usage = chunk.usage;
+          const delta = chunk.choices?.[0]?.delta;
+          if (delta?.content) {
+            text += delta.content;
+            this.queue.put({ id: requestId, delta: { role: "assistant", content: delta.content } });
+            retryable = false;
+          }
+          for (const tc of delta?.tool_calls ?? []) {
+            const call = calls.get(tc.index) ?? { id: "", name: "", args: "" };
+            call.id ||= tc.id ?? "";
+            call.name ||= tc.function?.name ?? "";
+            call.args += tc.function?.arguments ?? "";
+            calls.set(tc.index, call);
+          }
+        }
+      }
+
+      if (calls.size > 0) {
+        this.queue.put({
+          id: requestId,
+          delta: {
+            role: "assistant",
+            toolCalls: [...calls.values()].map((c) => llm.FunctionCall.create({ callId: c.id, name: c.name, args: c.args })),
+          },
+        });
+      }
+      const promptTokens = usage?.prompt_tokens ?? 0;
+      const completionTokens = usage?.completion_tokens ?? 0;
+      this.queue.put({
+        id: requestId,
+        usage: {
+          completionTokens,
+          promptTokens,
+          totalTokens: promptTokens + completionTokens,
+          promptCachedTokens: usage?.prompt_tokens_details?.cached_tokens ?? 0,
+        },
+      });
+      this.#opts.onCompletion?.(requestId, text, { toolCalls: calls.size });
+    } catch (e) {
+      if (e instanceof APIStatusError) throw e;
+      if (timeout.signal.aborted) throw new APITimeoutError({ message: "OpenAiCompatLLM: no response in time", options: { retryable } });
+      throw new APIConnectionError({ message: e instanceof Error ? e.message : String(e), options: { retryable } });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}

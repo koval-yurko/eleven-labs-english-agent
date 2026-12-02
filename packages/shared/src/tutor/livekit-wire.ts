@@ -183,6 +183,10 @@ export interface LiveKitDispatchMetadata {
   version: string;
   /** `config.prompt.replaceAll("{{items_list}}", formatItemsList(items))` — built server-side. */
   instructions: string;
+  /**
+   * Which LLM the worker runs: a `claude-*` model id, or a key of `LLM_PROFILES` in
+   * `services/voice-worker/src/llm-profiles.ts` (a custom endpoint). Unknown = Claude, loudly.
+   */
   llm?: string;
   turnPlan?: "patient" | "normal" | "eager";
   voice?: string;
