@@ -13,7 +13,7 @@ import "./env.ts";
 import process from "node:process";
 import { ChatContext, initializeLogger } from "@livekit/agents";
 
-import { ClaudeLLM } from "./claude-llm.ts";
+import { ClaudeLLM } from "@tutor/llm/claude-llm";
 
 // `llm.LLMStream`'s constructor reaches for the framework's pino logger, which the worker process
 // normally sets up on startup (`cli.runApp`). This script isn't a worker — it drives the adapter

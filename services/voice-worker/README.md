@@ -28,7 +28,7 @@ LiveKit lesson to connect.
 | File | Purpose |
 | --- | --- |
 | `src/agent.ts` | Room lifecycle, phone controls, pipeline, transcript and ledger writes |
-| `src/claude-llm.ts`, `src/claude-request.ts` | Claude streaming adapter, tools and prompt caching |
+| `packages/llm/src/` (`@tutor/llm`) | the LLM adapters (Claude, OpenAI-compatible), `createLlmFor` and the tool definitions, shared with the eval |
 | `src/pipeline.ts` | Deepgram STT and ElevenLabs TTS configuration |
 | `src/turn-plans.ts` | `patient` (default), `normal`, `eager` turn-taking presets |
 | `src/backend.ts`, `src/save-words-tool.ts` | Grant-authenticated backend calls |
