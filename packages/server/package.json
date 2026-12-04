@@ -25,7 +25,9 @@
     "dispatch:fixture": "tsx scripts/livekit-dispatch-fixture.ts",
     "report": "tsx scripts/report.ts",
     "verify:reports": "tsx scripts/verify-debug-reports.ts",
-    "livekit:cost": "tsx scripts/livekit-cost.ts"
+    "livekit:cost": "tsx scripts/livekit-cost.ts",
+    "sync:prompts": "tsx src/agent/sync-langsmith-prompts.ts",
+    "sync:prompts:plan": "tsx src/agent/sync-langsmith-prompts.ts --dry-run"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.117.1",
