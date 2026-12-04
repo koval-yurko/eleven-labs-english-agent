@@ -48,6 +48,8 @@ services/            # backends: things that run on a server, not something a pe
 packages/
   shared/            # @tutor/shared — pure core, zero runtime deps, shared by every app and service
   server/            # @tutor/server — backend domain core: src/ (data, jobs, agent registry), scripts/
+  llm/               # @tutor/llm — the worker's LLM adapters (createLlmFor, Claude, OpenAI-compatible) and tool definitions
+  eval/              # @tutor/eval — offline LLM evals: a generic core and one suite per LangSmith dataset
 supabase/migrations/ # Postgres schema, applied via pnpm db:migrate
 docs/                # research notes, date-stamped Markdown
 spec/PRD-base.md     # original product vision (reference)
@@ -70,6 +72,8 @@ pnpm lint              # ESLint across every package
 pnpm check:shared      # property checks for packages/shared
 pnpm db:migrate        # apply Supabase migrations (needs SUPABASE_DB_URL); :status to inspect
 pnpm sync:agents       # reconcile ElevenLabs agents with packages/server/src/agent/prompts/
+pnpm sync:prompts      # push new or changed tutor prompts to the LangSmith Prompt Hub
+pnpm eval <suite>      # run an LLM eval suite (e.g. tutor-turns) on its LangSmith dataset; eval:plan, eval:check
 pnpm level:items       # assign CEFR levels to unlevelled words
 pnpm enrich:words      # fill words.details (RU translations, forms, examples)
 pnpm lexicon:load      # load the lexicon; pnpm level:lexicon levels it

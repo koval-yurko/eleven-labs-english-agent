@@ -82,6 +82,9 @@ graphify-out/cache/*
 # and meaningless outside the checkout that made it.
 services/voice-worker/.local/
 
+# Eval datasets and analyses (.claude/skills/eval-*): real lessons and replies, i.e. learner text. Never commit it.
+/.local/
+
 # `lk agent console --record` writes the lesson's audio and session report here. It is a recording
 # of a real person's voice, megabytes per walkthrough, and regenerable by running the walkthrough
 # again — three separate reasons it does not belong in the repo. One was committed by accident on
