@@ -41,7 +41,7 @@ import {
 import type { AutoContinue } from "./auto-continue.ts";
 import { wireAutoContinue } from "./auto-continue-wiring.ts";
 import { Backend, LEDGER_BATCH_SIZE } from "./backend.ts";
-import { createLlmFor } from "./llm-profiles.ts";
+import { createLlmFor, resolveLlmProfile } from "./llm-profiles.ts";
 import { createSttFor, resolveSttProfile } from "./stt-profiles.ts";
 import { QwenTTS } from "./qwen-tts.ts";
 import { createTtsFor, resolveTtsProfile } from "./tts-profiles.ts";
@@ -268,7 +268,7 @@ export default defineAgent({
           ...(metadata.autoContinue ? { lesson_complete: lessonCompleteTool({
               onComplete: () => autoContinue?.complete(),
               onFinished: endLesson,
-            }) } : {}),
+            }, { toolFirst: resolveLlmProfile(metadata.llm).profile.endLessonToolFirst }) } : {}),
         },
       },
       (outcome) => {

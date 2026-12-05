@@ -25,8 +25,44 @@ export interface OpenAiCompatLLMOptions extends Pick<ClaudeLLMOptions, "maxToken
   /** The API root, e.g. `http://gpu-box:8000/v1`; `/chat/completions` is appended. */
   baseUrl: string;
   model: string;
-  /** Sent as `Authorization: Bearer`; a local endpoint often needs none. */
+  /** Sent as `Authorization: Bearer`, or in `apiKeyHeader`; a local endpoint often needs none. */
   apiKey?: string;
+  /** A header that carries the bare key instead of `Authorization: Bearer`, e.g. `x-api-key` (Google API Gateway). */
+  apiKeyHeader?: string;
+  /**
+   * A URL to `GET` when the session starts (`prewarm`). An endpoint that scales to 0 answers 429
+   * while its container starts (1–5 min) and 503 while the model loads; the wake-up repeats after
+   * `Retry-After` until it gets another status, so the container is up before the learner's first turn.
+   */
+  wakeUrl?: string;
+  /**
+   * `false`: the endpoint has no tool calling (vLLM without `--enable-auto-tool-choice` answers any
+   * request with `tools` with HTTP 400), so requests go out without tools and the model never calls
+   * one. The lesson then runs without saving words or `lesson_complete`; a chunked lesson still stops
+   * at `maxRun`. Default `true`.
+   */
+  toolCalling?: boolean;
+}
+
+/** How long the wake-up keeps asking a starting endpoint before it gives up. */
+const WAKE_LIMIT_MS = 6 * 60_000;
+
+function authHeaders({ apiKey, apiKeyHeader }: OpenAiCompatLLMOptions): Record<string, string> {
+  if (!apiKey) return {};
+  return apiKeyHeader ? { [apiKeyHeader]: apiKey } : { authorization: `Bearer ${apiKey}` };
+}
+
+/** Resolves after `ms`, or at once when `signal` aborts. */
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
 }
 
 interface ToolCallDelta {
@@ -61,6 +97,30 @@ export class OpenAiCompatLLM extends llm.LLM {
     return "openai-compat";
   }
 
+  /** `GET wakeUrl` until it stops answering 429/503; logs how long the endpoint took to be ready. */
+  protected override async _prewarmImpl(signal: AbortSignal): Promise<void> {
+    const { wakeUrl } = this.#opts;
+    if (!wakeUrl) return;
+    const t0 = Date.now();
+    const log = (message: string) => console.log(`[openai-compat ${this.#opts.model}] ${message}`);
+    while (!signal.aborted) {
+      const res = await fetch(wakeUrl, { headers: authHeaders(this.#opts), signal });
+      await res.body?.cancel();
+      if (res.status !== 429 && res.status !== 503) {
+        log(`wake-up HTTP ${res.status} after ${Date.now() - t0}ms`);
+        return;
+      }
+      if (Date.now() - t0 > WAKE_LIMIT_MS) {
+        log(`still starting after ${Date.now() - t0}ms, wake-up gives up`);
+        return;
+      }
+      const header = res.headers.get("retry-after");
+      const retryAfterS = header !== null && Number.isFinite(Number(header)) ? Number(header) : 30;
+      log(`starting (${res.status}), asking again in ${retryAfterS}s`);
+      await sleep(retryAfterS * 1000, signal);
+    }
+  }
+
   chat({
     chatCtx,
     toolCtx: toolCtxInput,
@@ -91,7 +151,7 @@ export class OpenAiCompatLLM extends llm.LLM {
       stream_options: { include_usage: true },
       ...(this.#opts.maxTokens ? { max_tokens: this.#opts.maxTokens } : {}),
     };
-    if (tools.length > 0 && toolChoice !== "none") {
+    if (tools.length > 0 && toolChoice !== "none" && this.#opts.toolCalling !== false) {
       body.tools = tools;
       if (toolChoice) body.tool_choice = toolChoice;
     }
@@ -132,7 +192,7 @@ class OpenAiCompatLLMStream extends llm.LLMStream {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          ...(this.#opts.apiKey ? { authorization: `Bearer ${this.#opts.apiKey}` } : {}),
+          ...authHeaders(this.#opts),
         },
         body: JSON.stringify({ ...this.#body, messages }),
         signal: AbortSignal.any([this.abortController.signal, timeout.signal]),

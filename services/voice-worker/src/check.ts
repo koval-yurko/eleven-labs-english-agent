@@ -38,6 +38,7 @@ import {
 import { sessionVoice } from "./overrides.ts";
 import { OpenAiCompatLLM } from "./openai-compat-llm.ts";
 import { LLM_PROFILES, resolveLlmProfile } from "./llm-profiles.ts";
+import { lessonCompleteTool } from "./lesson-complete-tool.ts";
 import { llm as lkllm } from "@livekit/agents";
 import { z } from "zod";
 import { splitOptions } from "./profile-options.ts";
@@ -1181,6 +1182,88 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
   ok(`openai-compat: a 400 fails with its status (${llmErrors.join(" | ")})`, llmErrors.some((m) => m.includes("HTTP 400")));
   eq("openai-compat: a 400 is not retried", bodies.length, 2);
   server.close();
+}
+
+// The gateway shape (LLM-A Gemma 4 12B): the key in `x-api-key`, and a wake-up that repeats on 429
+// until the container is up. `Retry-After: 0` keeps the check fast.
+{
+  const seen: { path: string; apiKey?: string; auth?: string }[] = [];
+  const chatBodies: Record<string, unknown>[] = [];
+  let healthCalls = 0;
+  const server = createServer((req, res) => {
+    seen.push({ path: req.url ?? "", apiKey: req.headers["x-api-key"] as string | undefined, auth: req.headers.authorization });
+    if (req.url === "/modal/health") {
+      healthCalls += 1;
+      if (healthCalls === 1) res.writeHead(429, { "retry-after": "0" }).end("starting");
+      else if (healthCalls === 2) res.writeHead(503, { "retry-after": "0" }).end("loading");
+      else res.writeHead(200).end("ok");
+      return;
+    }
+    let raw = "";
+    req.on("data", (c: Buffer) => (raw += c.toString()));
+    req.on("end", () => {
+      chatBodies.push(JSON.parse(raw) as Record<string, unknown>);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(`data: ${JSON.stringify({ id: "g-1", choices: [{ delta: { content: "Hi." } }] })}\n\ndata: [DONE]\n\n`);
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const root = `http://127.0.0.1:${(server.address() as { port: number }).port}/modal`;
+  const model = new OpenAiCompatLLM({ baseUrl: `${root}/v1`, model: "gemma-4-12b", apiKey: "gw-key", apiKeyHeader: "x-api-key", wakeUrl: `${root}/health`, toolCalling: false });
+  await (model as unknown as { _prewarmImpl(signal: AbortSignal): Promise<void> })._prewarmImpl(new AbortController().signal);
+  eq("openai-compat: the wake-up repeats on 429 and 503 until 200", healthCalls, 3);
+  const chatCtx = lkllm.ChatContext.empty();
+  chatCtx.addMessage({ role: "user", content: "Hi" });
+  const toolCtx = { lesson_complete: lkllm.tool({ description: "End the lesson.", parameters: z.object({}), execute: async () => undefined }) };
+  const got = await model.chat({ chatCtx, toolCtx, toolChoice: "auto" }).collect();
+  eq("openai-compat: a reply through the gateway shape", got.text, "Hi.");
+  eq("openai-compat: toolCalling false sends no tools and no tool_choice", [chatBodies[0]?.tools, chatBodies[0]?.tool_choice], [undefined, undefined]);
+  ok("openai-compat: every request carries x-api-key and no Bearer", seen.every((s) => s.apiKey === "gw-key" && s.auth === undefined));
+  ok("openai-compat: chat goes to <base>/v1/chat/completions", seen.some((s) => s.path === "/modal/v1/chat/completions"));
+  server.close();
+
+  const gemma = LLM_PROFILES["custom-gemma-4-12b"];
+  eq("llm: the Gemma profile needs only its key", gemma?.secrets, ["GEMMA_API_KEY"]);
+  ok("llm: custom-gemma-4-12b resolves to its profile", resolveLlmProfile("custom-gemma-4-12b").profile === gemma);
+}
+
+// lesson_complete in both orders, against a fake run context. Default: text first, the tool waits
+// for the words before it and returns nothing (no follow-up reply). toolFirst (Gemma): the tool is
+// called first, returns an instruction (so LiveKit speaks the wrap-up on the same handle), and the
+// lesson ends only when that handle is done and was not interrupted.
+{
+  const fakeRun = (interrupted: boolean) => {
+    const doneCallbacks: ((h: { interrupted: boolean }) => void)[] = [];
+    const ctx = {
+      speechHandle: { interrupted, addDoneCallback: (cb: (h: { interrupted: boolean }) => void) => doneCallbacks.push(cb) },
+      waitForPlayout: async () => undefined,
+    };
+    return { opts: { ctx, toolCallId: "call-1" } as never, finishSpeech: () => doneCallbacks.forEach((cb) => cb({ interrupted })) };
+  };
+  const events: string[] = [];
+  const callbacks = { onComplete: () => events.push("complete"), onFinished: () => events.push("finished") };
+
+  const textFirst = lessonCompleteTool(callbacks);
+  const run1 = fakeRun(false);
+  eq("lesson_complete (default): returns nothing, so no follow-up reply", await textFirst.execute({}, run1.opts), undefined);
+  eq("lesson_complete (default): completes and finishes after the playout", events.splice(0), ["complete", "finished"]);
+  ok("lesson_complete (default): asks for the call after the wrap-up", textFirst.description.includes("after your closing wrap-up"));
+
+  const toolFirst = lessonCompleteTool(callbacks, { toolFirst: true });
+  const run2 = fakeRun(false);
+  const out = await toolFirst.execute({}, run2.opts);
+  ok("lesson_complete (toolFirst): returns an instruction, so LiveKit speaks the wrap-up", typeof out === "string" && out.includes("wrap-up"));
+  eq("lesson_complete (toolFirst): completes at once, the lesson does not end before the wrap-up", events.splice(0), ["complete"]);
+  run2.finishSpeech();
+  eq("lesson_complete (toolFirst): the lesson ends when the wrap-up is done", events.splice(0), ["finished"]);
+  const run3 = fakeRun(true);
+  await toolFirst.execute({}, run3.opts);
+  run3.finishSpeech();
+  eq("lesson_complete (toolFirst): a goodbye the learner talked over does not end the lesson", events.splice(0), ["complete"]);
+  ok("lesson_complete (toolFirst): asks for the call before the wrap-up", toolFirst.description.includes("BEFORE you say your closing wrap-up"));
+
+  eq("llm: only the Gemma profile ends a lesson tool-first", Object.entries(LLM_PROFILES).filter(([, p]) => p.endLessonToolFirst).map(([id]) => id), ["custom-gemma-4-12b"]);
+  eq("llm: Claude keeps the default order", resolveLlmProfile("claude-sonnet-5-5").profile.endLessonToolFirst, undefined);
 }
 
 console.log(`checked ${checked} voice-worker properties`);
