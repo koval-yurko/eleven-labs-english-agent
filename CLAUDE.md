@@ -136,7 +136,9 @@ Native tooling. Verify with `pnpm config get node-linker` → must print `hoiste
   lockfile. See `docs/2026-06-27-agent-prompt-version-switching.md`.
 - **LLM access goes through LangChain.** `packages/server/src/llm.ts` builds a `ChatAnthropic`
   defaulting to `claude-opus-4-5` (override with `ANTHROPIC_MODEL`); with `LANGSMITH_API_KEY` set,
-  calls auto-trace to LangSmith.
+  calls auto-trace to LangSmith. With `CLAUDE_OCP_URL` + `CLAUDE_OCP_KEY` set, the word jobs and the
+  eval judge use the OCP proxy (Claude over OpenAI Chat Completions) instead
+  (`docs/2026-12-05-ocp-claude-proxy-for-eval.md`).
 - **Transcript writes are sanitized by one function.** The action, the beacon route and the two
   post-call webhooks (ElevenLabs and Vapi) all upsert the same `conversation_id` row and all pass
   through `sanitizeTranscript` (`packages/shared/src/tutor/session.ts`), so the stored row doesn't
