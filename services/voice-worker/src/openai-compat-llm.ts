@@ -25,8 +25,51 @@ export interface OpenAiCompatLLMOptions extends Pick<ClaudeLLMOptions, "maxToken
   /** The API root, e.g. `http://gpu-box:8000/v1`; `/chat/completions` is appended. */
   baseUrl: string;
   model: string;
-  /** Sent as `Authorization: Bearer`; a local endpoint often needs none. */
+  /** Sent as `Authorization: Bearer`, or in `apiKeyHeader`; a local endpoint often needs none. */
   apiKey?: string;
+  /** A header that carries the bare key instead of `Authorization: Bearer`, e.g. `x-api-key` (Google API Gateway). */
+  apiKeyHeader?: string;
+  /**
+   * A URL to `GET` when the session starts (`prewarm`). An endpoint that scales to 0 answers 429
+   * while its container starts (1–5 min) and 503 while the model loads; the wake-up repeats after
+   * `Retry-After` until it gets another status, so the container is up before the learner's first turn.
+   */
+  wakeUrl?: string;
+  /** How long the wake-up may take in all before it gives up. Default 10 min (a cold start took 329 s on 2026-12-05). */
+  wakeLimitMs?: number;
+  /**
+   * `false`: the endpoint has no tool calling (vLLM without `--enable-auto-tool-choice` answers any
+   * request with `tools` with HTTP 400), so requests go out without tools and the model never calls
+   * one. The lesson then runs without saving words or `lesson_complete`; a chunked lesson still stops
+   * at `maxRun`. Default `true`.
+   */
+  toolCalling?: boolean;
+}
+
+/** How long the wake-up keeps asking a starting endpoint before it gives up. */
+const WAKE_LIMIT_MS = 10 * 60_000;
+/**
+ * The longest one wake-up `GET` may stay open. A starting gateway can hold the request open for
+ * minutes instead of answering 429, so without this the limit above would not stop the wait.
+ */
+const WAKE_REQUEST_TIMEOUT_MS = 60_000;
+
+function authHeaders({ apiKey, apiKeyHeader }: OpenAiCompatLLMOptions): Record<string, string> {
+  if (!apiKey) return {};
+  return apiKeyHeader ? { [apiKeyHeader]: apiKey } : { authorization: `Bearer ${apiKey}` };
+}
+
+/** Resolves after `ms`, or at once when `signal` aborts. */
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
 }
 
 interface ToolCallDelta {
@@ -61,6 +104,73 @@ export class OpenAiCompatLLM extends llm.LLM {
     return "openai-compat";
   }
 
+  /** The wake-up in flight, shared by `prewarm` and `wake()`, so the endpoint gets one at a time. */
+  #wakeup: Promise<boolean> | undefined;
+
+  /** How long `wake()` may take before it gives up; `undefined` when there is nothing to wake. */
+  get wakeLimitMs(): number | undefined {
+    return this.#opts.wakeUrl ? (this.#opts.wakeLimitMs ?? WAKE_LIMIT_MS) : undefined;
+  }
+
+  /**
+   * Resolves `true` once `GET wakeUrl` answers 2xx, `false` if it gives up (time limit, another
+   * status, abort). Started by the session's `prewarm`; the worker awaits the same promise before it
+   * tells the phone the tutor is ready (`agent.ts`).
+   */
+  wake(signal?: AbortSignal): Promise<boolean> {
+    if (!this.#opts.wakeUrl) return Promise.resolve(true);
+    this.#wakeup ??= this.#wakeLoop(this.#opts.wakeUrl, signal ?? new AbortController().signal);
+    return this.#wakeup;
+  }
+
+  protected override async _prewarmImpl(signal: AbortSignal): Promise<void> {
+    await this.wake(signal);
+  }
+
+  /**
+   * `GET wakeUrl` until it stops answering 429/503 (or a network error or a request with no answer);
+   * logs how long it took. Each request and each wait stops at the limit, so the limit is a hard cap.
+   */
+  async #wakeLoop(wakeUrl: string, signal: AbortSignal): Promise<boolean> {
+    const t0 = Date.now();
+    const limitMs = this.wakeLimitMs ?? WAKE_LIMIT_MS;
+    const leftMs = () => limitMs - (Date.now() - t0);
+    const log = (message: string) => console.log(`[openai-compat ${this.#opts.model}] ${message}`);
+    while (!signal.aborted) {
+      if (leftMs() <= 0) {
+        log(`still starting after ${Date.now() - t0}ms, wake-up gives up`);
+        return false;
+      }
+      const timeoutMs = Math.min(WAKE_REQUEST_TIMEOUT_MS, leftMs());
+      let waitS: number;
+      try {
+        const res = await fetch(wakeUrl, {
+          headers: authHeaders(this.#opts),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+        });
+        await res.body?.cancel();
+        if (res.status !== 429 && res.status !== 503) {
+          log(`wake-up HTTP ${res.status} after ${Date.now() - t0}ms`);
+          return res.ok;
+        }
+        const header = res.headers.get("retry-after");
+        waitS = header !== null && Number.isFinite(Number(header)) ? Number(header) : 30;
+        log(`starting (${res.status}), asking again in ${waitS}s`);
+      } catch (e) {
+        if (signal.aborted) break;
+        if (e instanceof Error && e.name === "TimeoutError") {
+          waitS = 0;
+          log(`wake-up request had no answer in ${timeoutMs}ms, asking again`);
+        } else {
+          waitS = 5;
+          log(`wake-up request failed (${e instanceof Error ? e.message : String(e)}), asking again in ${waitS}s`);
+        }
+      }
+      await sleep(Math.min(waitS * 1000, Math.max(0, leftMs())), signal);
+    }
+    return false;
+  }
+
   chat({
     chatCtx,
     toolCtx: toolCtxInput,
@@ -91,7 +201,7 @@ export class OpenAiCompatLLM extends llm.LLM {
       stream_options: { include_usage: true },
       ...(this.#opts.maxTokens ? { max_tokens: this.#opts.maxTokens } : {}),
     };
-    if (tools.length > 0 && toolChoice !== "none") {
+    if (tools.length > 0 && toolChoice !== "none" && this.#opts.toolCalling !== false) {
       body.tools = tools;
       if (toolChoice) body.tool_choice = toolChoice;
     }
@@ -132,7 +242,7 @@ class OpenAiCompatLLMStream extends llm.LLMStream {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          ...(this.#opts.apiKey ? { authorization: `Bearer ${this.#opts.apiKey}` } : {}),
+          ...authHeaders(this.#opts),
         },
         body: JSON.stringify({ ...this.#body, messages }),
         signal: AbortSignal.any([this.abortController.signal, timeout.signal]),

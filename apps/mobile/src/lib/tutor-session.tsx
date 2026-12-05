@@ -184,6 +184,11 @@ export type TutorSessionState = {
   carried: TranscriptLine[];
   pause: PauseReason | null;
   error: string | null;
+  /**
+   * Why a start is slow, while it connects (LiveKit: the tutor's model waking up, with how long it
+   * has waited). `null` when there is nothing to say; the screen then shows its own hint.
+   */
+  progress: string | null;
   /** The agent prompt version chosen for, or reported by, this session. */
   version: string | null;
   /**
@@ -315,6 +320,7 @@ export function TutorSessionProvider({ children }: { children: ReactNode }) {
    */
   const [ending, setEnding] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [progress, setProgress] = useState<string | null>(null);
   const [pause, setPause] = useState<PauseReason | null>(null);
   const [lastPersisted, setLastPersisted] = useState<{ lessonId: string; at: number } | null>(null);
 
@@ -559,6 +565,10 @@ export function TutorSessionProvider({ children }: { children: ReactNode }) {
       // NEXT reply from the wrong line.
       if (role === "user") userTurnAtRef.current = speakingRef.current ? null : Date.now();
     },
+    onProgress: (message) => {
+      if (!ownsRef.current) return;
+      setProgress(message);
+    },
     onPartial: (role, text) => {
       if (!ownsRef.current) return;
       if (role === "user" && text !== null && HIDDEN_KICKOFF_MESSAGES.includes(text)) return;
@@ -686,6 +696,7 @@ export function TutorSessionProvider({ children }: { children: ReactNode }) {
       onTransportId: (id, kind) => mine() && events.onTransportId(id, kind),
       onTurn: (line) => mine() && events.onTurn(line),
       onPartial: (role, text) => mine() && events.onPartial?.(role, text),
+      onProgress: (message) => mine() && events.onProgress?.(message),
       onTurnCorrected: (previous, corrected) => mine() && events.onTurnCorrected(previous, corrected),
       onStatus: (next) => mine() && events.onStatus(next),
       onUsage: (usage) => mine() && events.onUsage(usage),
@@ -1485,6 +1496,7 @@ export function TutorSessionProvider({ children }: { children: ReactNode }) {
       metaRef.current = input.meta;
       setMeta(input.meta);
       setError(null);
+      setProgress(null);
       setStarting(true);
       /**
        * The provider swap, and the order it has to happen in.
@@ -1681,6 +1693,8 @@ export function TutorSessionProvider({ children }: { children: ReactNode }) {
       carried,
       pause,
       error,
+      // Only while connecting: a line about a slow start means nothing once the lesson runs.
+      progress: owns && status === "connecting" ? progress : null,
       version,
       preferredVersion,
       lastPersisted,
@@ -1699,6 +1713,7 @@ export function TutorSessionProvider({ children }: { children: ReactNode }) {
       carried,
       pause,
       error,
+      progress,
       version,
       preferredVersion,
       lastPersisted,

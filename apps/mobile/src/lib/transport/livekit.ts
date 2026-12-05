@@ -4,8 +4,11 @@ import {
   LIVEKIT_LIFECYCLE,
   LIVEKIT_RPC,
   LIVEKIT_STREAM,
+  LIVEKIT_WARMUP_ATTRIBUTE,
   decodeWireMessage,
   encodeWireMessage,
+  parseWarmup,
+  warmupLine,
 } from "@tutor/shared/tutor/livekit-wire";
 import type {
   TutorEndReason,
@@ -138,8 +141,33 @@ export function useLiveKitTransport(events: TutorTransportEvents): TutorTranspor
         message: "tutor ready",
         data: { waitedMs: live.current.waitedMs() },
       });
+      eventsRef.current.onProgress?.(null);
       setStatus("connected");
       eventsRef.current.onStatus("connected");
+    },
+
+    /**
+     * The room is up; the tutor may not be. Dispatch, cold start and model warm-up all sit between
+     * here and the first word, so this is generous — but it is a hard failure rather than a
+     * connect-anyway backstop, because a lesson with no tutor in it has nothing to say and the
+     * learner would be left talking to an empty room. Armed when the room connects, and armed AGAIN
+     * on every `tutor.warmup` refresh: a worker that reports its model is still starting is alive.
+     *
+     * The two messages are two different failures. A worker that never joined was not woken or is
+     * not deployed; one that joined and never said `tutor.ready` started and then got stuck in its
+     * own setup, which is a worker bug rather than a dispatch one.
+     */
+    armReadyTimer(): void {
+      if (readyTimerRef.current) clearTimeout(readyTimerRef.current);
+      readyTimerRef.current = setTimeout(() => {
+        if (readyRef.current || endedRef.current) return;
+        eventsRef.current.onError(
+          agentRef.current
+            ? "The tutor joined but never became ready."
+            : "The tutor never joined the lesson.",
+        );
+        live.current.teardown("error");
+      }, AGENT_READY_TIMEOUT_MS);
     },
 
     teardown(reason: TutorEndReason): void {
@@ -161,6 +189,7 @@ export function useLiveKitTransport(events: TutorTransportEvents): TutorTranspor
       // The ElevenLabs adapter must never do this; its SDK stops the session globally.
       void release();
 
+      eventsRef.current.onProgress?.(null);
       setStatus("disconnected");
       setIsSpeaking(false);
       emit({
@@ -349,6 +378,16 @@ export function useLiveKitTransport(events: TutorTransportEvents): TutorTranspor
           room.on(RoomEvent.ParticipantAttributesChanged, (_changed, p: Participant) => {
             if (p.kind !== ParticipantKind.AGENT) return;
             setIsSpeaking(p.attributes["lk.agent.state"] === "speaking");
+            // The tutor's model is starting (our own LLM endpoints, minutes when cold): show how
+            // long, and keep waiting for `tutor.ready` while the worker keeps reporting.
+            const warmup = parseWarmup(p.attributes[LIVEKIT_WARMUP_ATTRIBUTE]);
+            if (!warmup || readyRef.current || endedRef.current) return;
+            if (warmup.phase === "starting") {
+              live.current.armReadyTimer();
+              eventsRef.current.onProgress?.(warmupLine(warmup));
+            } else {
+              eventsRef.current.onProgress?.(null);
+            }
           });
 
           room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack) => {
@@ -415,25 +454,7 @@ export function useLiveKitTransport(events: TutorTransportEvents): TutorTranspor
             message: "joined the room, waiting for the tutor",
           });
 
-          /**
-           * The room is up; the tutor may not be. Dispatch, cold start and model warm-up all sit
-           * between here and the first word, so this is generous — but it is a hard failure rather
-           * than a connect-anyway backstop, because a lesson with no tutor in it has nothing to say
-           * and the learner would be left talking to an empty room.
-           *
-           * The two messages are two different failures. A worker that never joined was not woken
-           * or is not deployed; one that joined and never said `tutor.ready` started and then got
-           * stuck in its own setup, which is a worker bug rather than a dispatch one.
-           */
-          readyTimerRef.current = setTimeout(() => {
-            if (readyRef.current || endedRef.current) return;
-            eventsRef.current.onError(
-              agentRef.current
-                ? "The tutor joined but never became ready."
-                : "The tutor never joined the lesson.",
-            );
-            live.current.teardown("error");
-          }, AGENT_READY_TIMEOUT_MS);
+          live.current.armReadyTimer();
         } catch (e) {
           // A failed START, not a session that ended: tear down without raising `onEnd`, and let
           // the caller report it.

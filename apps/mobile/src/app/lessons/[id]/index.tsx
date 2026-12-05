@@ -641,9 +641,13 @@ export default function LessonScreen() {
             // line would read "status: disconnected" next to a Start button that is about to end
             // someone else's conversation.
             `“${elsewhere.title}” is using the microphone`
-          : busy && waking
-            ? "⏳ waking the tutor — after a break this can take up to 20 seconds"
-            : `status: ${isOurs ? session.status : "disconnected"}`;
+          : busy && session.progress
+            ? // Reported by the transport (LiveKit: our own LLM starting, minutes when cold), so it
+              // beats the generic hint below.
+              session.progress
+            : busy && waking
+              ? "⏳ waking the tutor — after a break this can take up to 20 seconds"
+              : `status: ${isOurs ? session.status : "disconnected"}`;
   /**
    * ONE picker, and it chooses the service.
    *

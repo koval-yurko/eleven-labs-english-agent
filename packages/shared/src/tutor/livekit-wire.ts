@@ -90,6 +90,47 @@ export const LIVEKIT_LIFECYCLE = {
 } as const;
 
 /**
+ * The tutor's model is starting, published as an agent participant attribute (`tutor.warmup`) while
+ * the worker waits for an LLM that scales to 0 (our own endpoints: 1–5 minutes cold). The worker
+ * holds `tutor.ready` until the model answers, so the phone would otherwise see a silent "connecting"
+ * for minutes and give up at its ready timeout. Each update is proof the worker is alive: the phone
+ * restarts its ready timer on it and shows the progress line. `phase: "ready"` ends it.
+ */
+export const LIVEKIT_WARMUP_ATTRIBUTE = "tutor.warmup";
+
+export interface TutorWarmup {
+  phase: "starting" | "ready";
+  /** Seconds since the worker began waiting. */
+  elapsedS: number;
+  /** How long the worker waits before it gives up and fails the lesson. */
+  limitS: number;
+}
+
+export function encodeWarmup(warmup: TutorWarmup): string {
+  return JSON.stringify(warmup);
+}
+
+/** `null` for an absent or malformed attribute, so a build that predates it simply shows nothing. */
+export function parseWarmup(raw: string | undefined): TutorWarmup | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as Partial<TutorWarmup>;
+    if ((v.phase !== "starting" && v.phase !== "ready") || typeof v.elapsedS !== "number" || typeof v.limitS !== "number") {
+      return null;
+    }
+    return { phase: v.phase, elapsedS: v.elapsedS, limitS: v.limitS };
+  } catch {
+    return null;
+  }
+}
+
+/** The learner's progress line: "⏳ starting the tutor's model — 1:05 (up to 10:00)". */
+export function warmupLine({ elapsedS, limitS }: TutorWarmup): string {
+  const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+  return `⏳ starting the tutor's model — ${clock(elapsedS)} (up to ${clock(limitS)})`;
+}
+
+/**
  * LiveKit RPC payloads are capped at 15 KiB (research doc §2 Q6). This is the routing decision
  * that keeps `context()` off RPC — see `channelForBytes`.
  */

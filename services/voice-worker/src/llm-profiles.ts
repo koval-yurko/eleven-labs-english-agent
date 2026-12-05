@@ -24,6 +24,11 @@ export interface LlmProfile {
   /** The learner options this profile reads (none yet: a version's customization has no `llm` stage). */
   accepts: readonly string[];
   create(hooks: LlmHooks): llm.LLM;
+  /**
+   * `lesson_complete` in tool-first order (call first, wrap-up after the tool result), for a model
+   * that cannot call a tool after text in the same reply. See `lesson-complete-tool.ts`.
+   */
+  endLessonToolFirst?: boolean;
 }
 
 const env = (name: string): string | undefined => process.env[name] || undefined;
@@ -48,8 +53,34 @@ function customProfile(model: string): LlmProfile {
   };
 }
 
+/**
+ * LLM-A Gemma 4 12B (QAT, 4 bit, vLLM) behind our Google API Gateway, Modal platform. The key goes
+ * in `x-api-key`; the model scales to 0, so `/health` wakes it when the session starts.
+ * Tool calling: enabled on the server since 2026-12-04 (until then every request with tools got
+ * HTTP 400, and this profile sent none with `toolCalling: false`). Known gap, checked live
+ * 2026-12-04: after text in the same reply Gemma did not call the tool (report §7.2); the server fix of
+ * custom-models-inference#1 made it 3–4 of 5 (§7.3), so this profile ends a lesson tool-first.
+ * docs/2026-12-02-livekit-own-llm-stt-tts-endpoints.md §7.
+ */
+const GEMMA_4_12B_URL = "https://llm-a-gemma4-727725416031.europe-west1.gateway.dev/modal";
+
 export const LLM_PROFILES: Record<string, LlmProfile> = {
   "custom-qwen3-32b": customProfile("Qwen/Qwen3-32B"),
+  "custom-gemma-4-12b": {
+    label: "LLM-A Gemma 4 12B (our gateway, Modal)",
+    endLessonToolFirst: true,
+    secrets: ["GEMMA_API_KEY"],
+    accepts: [],
+    create: (hooks) =>
+      new OpenAiCompatLLM({
+        baseUrl: `${GEMMA_4_12B_URL}/v1`,
+        model: "gemma-4-12b",
+        apiKey: env("GEMMA_API_KEY"),
+        apiKeyHeader: "x-api-key",
+        wakeUrl: `${GEMMA_4_12B_URL}/health`,
+        ...hooks,
+      }),
+  },
 };
 
 /** A dispatch's `llm` → a profile: unknown falls back to Claude on `DEFAULT_MODEL`, and says so. */
