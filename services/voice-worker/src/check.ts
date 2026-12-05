@@ -1232,6 +1232,19 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
   const refused = new OpenAiCompatLLM({ baseUrl: "http://127.0.0.1:1/v1", model: "m", wakeUrl: refusedUrl });
   eq("openai-compat: a refused wake-up resolves false", await refused.wake(), false);
   refusing.close();
+  eq("openai-compat: the default wake-up limit is 10 min", refused.wakeLimitMs, 600_000);
+
+  // A starting gateway can hold the wake-up GET open (seen live, ~5 min): the limit still stops it.
+  const holding = createServer(() => undefined);
+  await new Promise<void>((r) => holding.listen(0, "127.0.0.1", r));
+  const heldUrl = `http://127.0.0.1:${(holding.address() as { port: number }).port}/health`;
+  const held = new OpenAiCompatLLM({ baseUrl: "http://127.0.0.1:1/v1", model: "m", wakeUrl: heldUrl, wakeLimitMs: 300 });
+  const heldT0 = Date.now();
+  eq("openai-compat: a wake-up GET that never answers gives up at the limit", await held.wake(), false);
+  const heldMs = Date.now() - heldT0;
+  ok(`openai-compat: the limit is a hard cap (${heldMs}ms for a 300ms limit)`, heldMs >= 280 && heldMs < 1500);
+  holding.closeAllConnections();
+  holding.close();
   eq("openai-compat: no wake URL means nothing to wait for", [await new OpenAiCompatLLM({ baseUrl: "http://x/v1", model: "m" }).wake(), new OpenAiCompatLLM({ baseUrl: "http://x/v1", model: "m" }).wakeLimitMs], [true, undefined]);
 
   const gemma = LLM_PROFILES["custom-gemma-4-12b"];

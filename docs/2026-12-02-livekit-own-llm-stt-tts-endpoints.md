@@ -394,6 +394,18 @@ Live, 5 runs each (fake backend, the real tool):
 So for the chunked lessons that use `lesson_complete` today, the order is reliable. A future Gemma
 prompt version should keep a sentence about ending the lesson, or reword it to the tool-first order.
 
+### 7.5 Cold start with wake-up progress, live (2026-12-05)
+
+A `words-4.6` job on the branch's worker, with a test client in the phone's place. The worker
+logged `starting (429), asking again in 30s`, then `wake-up HTTP 200 after 328733ms`. The second
+`GET /health` stayed open for about 5 min: the gateway holds the request while the model starts,
+and does not answer 429 again. `tutor.warmup` came every 5 s (`{"phase":"starting","elapsedS":N,"limitS":360}`),
+then `{"phase":"ready","elapsedS":329}` together with `tutor.ready`. The tutor spoke 5.7 s after the kickoff.
+
+Two changes came from this run. The wake-up limit is now 10 min (329 s used 91% of the old 6 min).
+Each wake-up `GET` now has a timeout of at most 60 s and never longer than the time left, so the limit
+is a hard cap; a request with no answer is sent again at once.
+
 ## 8. Fit check: LLM-B Qwen3.5 9B (FastAPI) (2026-12-03)
 
 Source: `api/llm-b-qwen35-fastapi.json` in the same bucket. Not tested live (no key for this gateway).

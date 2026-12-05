@@ -35,6 +35,8 @@ export interface OpenAiCompatLLMOptions extends Pick<ClaudeLLMOptions, "maxToken
    * `Retry-After` until it gets another status, so the container is up before the learner's first turn.
    */
   wakeUrl?: string;
+  /** How long the wake-up may take in all before it gives up. Default 10 min (a cold start took 329 s on 2026-12-05). */
+  wakeLimitMs?: number;
   /**
    * `false`: the endpoint has no tool calling (vLLM without `--enable-auto-tool-choice` answers any
    * request with `tools` with HTTP 400), so requests go out without tools and the model never calls
@@ -45,7 +47,12 @@ export interface OpenAiCompatLLMOptions extends Pick<ClaudeLLMOptions, "maxToken
 }
 
 /** How long the wake-up keeps asking a starting endpoint before it gives up. */
-const WAKE_LIMIT_MS = 6 * 60_000;
+const WAKE_LIMIT_MS = 10 * 60_000;
+/**
+ * The longest one wake-up `GET` may stay open. A starting gateway can hold the request open for
+ * minutes instead of answering 429, so without this the limit above would not stop the wait.
+ */
+const WAKE_REQUEST_TIMEOUT_MS = 60_000;
 
 function authHeaders({ apiKey, apiKeyHeader }: OpenAiCompatLLMOptions): Record<string, string> {
   if (!apiKey) return {};
@@ -102,7 +109,7 @@ export class OpenAiCompatLLM extends llm.LLM {
 
   /** How long `wake()` may take before it gives up; `undefined` when there is nothing to wake. */
   get wakeLimitMs(): number | undefined {
-    return this.#opts.wakeUrl ? WAKE_LIMIT_MS : undefined;
+    return this.#opts.wakeUrl ? (this.#opts.wakeLimitMs ?? WAKE_LIMIT_MS) : undefined;
   }
 
   /**
@@ -120,14 +127,27 @@ export class OpenAiCompatLLM extends llm.LLM {
     await this.wake(signal);
   }
 
-  /** `GET wakeUrl` until it stops answering 429/503 (or a network error); logs how long it took. */
+  /**
+   * `GET wakeUrl` until it stops answering 429/503 (or a network error or a request with no answer);
+   * logs how long it took. Each request and each wait stops at the limit, so the limit is a hard cap.
+   */
   async #wakeLoop(wakeUrl: string, signal: AbortSignal): Promise<boolean> {
     const t0 = Date.now();
+    const limitMs = this.wakeLimitMs ?? WAKE_LIMIT_MS;
+    const leftMs = () => limitMs - (Date.now() - t0);
     const log = (message: string) => console.log(`[openai-compat ${this.#opts.model}] ${message}`);
     while (!signal.aborted) {
+      if (leftMs() <= 0) {
+        log(`still starting after ${Date.now() - t0}ms, wake-up gives up`);
+        return false;
+      }
+      const timeoutMs = Math.min(WAKE_REQUEST_TIMEOUT_MS, leftMs());
       let waitS: number;
       try {
-        const res = await fetch(wakeUrl, { headers: authHeaders(this.#opts), signal });
+        const res = await fetch(wakeUrl, {
+          headers: authHeaders(this.#opts),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+        });
         await res.body?.cancel();
         if (res.status !== 429 && res.status !== 503) {
           log(`wake-up HTTP ${res.status} after ${Date.now() - t0}ms`);
@@ -138,14 +158,15 @@ export class OpenAiCompatLLM extends llm.LLM {
         log(`starting (${res.status}), asking again in ${waitS}s`);
       } catch (e) {
         if (signal.aborted) break;
-        waitS = 5;
-        log(`wake-up request failed (${e instanceof Error ? e.message : String(e)}), asking again in ${waitS}s`);
+        if (e instanceof Error && e.name === "TimeoutError") {
+          waitS = 0;
+          log(`wake-up request had no answer in ${timeoutMs}ms, asking again`);
+        } else {
+          waitS = 5;
+          log(`wake-up request failed (${e instanceof Error ? e.message : String(e)}), asking again in ${waitS}s`);
+        }
       }
-      if (Date.now() - t0 > WAKE_LIMIT_MS) {
-        log(`still starting after ${Date.now() - t0}ms, wake-up gives up`);
-        return false;
-      }
-      await sleep(waitS * 1000, signal);
+      await sleep(Math.min(waitS * 1000, Math.max(0, leftMs())), signal);
     }
     return false;
   }

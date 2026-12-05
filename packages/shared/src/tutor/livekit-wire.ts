@@ -124,7 +124,7 @@ export function parseWarmup(raw: string | undefined): TutorWarmup | null {
   }
 }
 
-/** The learner's progress line: "⏳ starting the tutor's model — 1:05 (up to 6:00)". */
+/** The learner's progress line: "⏳ starting the tutor's model — 1:05 (up to 10:00)". */
 export function warmupLine({ elapsedS, limitS }: TutorWarmup): string {
   const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
   return `⏳ starting the tutor's model — ${clock(elapsedS)} (up to ${clock(limitS)})`;
