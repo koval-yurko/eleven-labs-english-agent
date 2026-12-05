@@ -1212,6 +1212,9 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
   const model = new OpenAiCompatLLM({ baseUrl: `${root}/v1`, model: "gemma-4-12b", apiKey: "gw-key", apiKeyHeader: "x-api-key", wakeUrl: `${root}/health`, toolCalling: false });
   await (model as unknown as { _prewarmImpl(signal: AbortSignal): Promise<void> })._prewarmImpl(new AbortController().signal);
   eq("openai-compat: the wake-up repeats on 429 and 503 until 200", healthCalls, 3);
+  eq("openai-compat: wake() after prewarm reports ready", await model.wake(), true);
+  eq("openai-compat: prewarm and wake() share one wake-up (no extra /health)", healthCalls, 3);
+  eq("openai-compat: a profile with a wake URL exposes its limit", model.wakeLimitMs !== undefined, true);
   const chatCtx = lkllm.ChatContext.empty();
   chatCtx.addMessage({ role: "user", content: "Hi" });
   const toolCtx = { lesson_complete: lkllm.tool({ description: "End the lesson.", parameters: z.object({}), execute: async () => undefined }) };
@@ -1221,6 +1224,15 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
   ok("openai-compat: every request carries x-api-key and no Bearer", seen.every((s) => s.apiKey === "gw-key" && s.auth === undefined));
   ok("openai-compat: chat goes to <base>/v1/chat/completions", seen.some((s) => s.path === "/modal/v1/chat/completions"));
   server.close();
+
+  // A wake-up the endpoint refuses (bad key) resolves false at once, so the worker fails the lesson.
+  const refusing = createServer((_req, res) => res.writeHead(401).end("no key"));
+  await new Promise<void>((r) => refusing.listen(0, "127.0.0.1", r));
+  const refusedUrl = `http://127.0.0.1:${(refusing.address() as { port: number }).port}/health`;
+  const refused = new OpenAiCompatLLM({ baseUrl: "http://127.0.0.1:1/v1", model: "m", wakeUrl: refusedUrl });
+  eq("openai-compat: a refused wake-up resolves false", await refused.wake(), false);
+  refusing.close();
+  eq("openai-compat: no wake URL means nothing to wait for", [await new OpenAiCompatLLM({ baseUrl: "http://x/v1", model: "m" }).wake(), new OpenAiCompatLLM({ baseUrl: "http://x/v1", model: "m" }).wakeLimitMs], [true, undefined]);
 
   const gemma = LLM_PROFILES["custom-gemma-4-12b"];
   eq("llm: the Gemma profile needs only its key", gemma?.secrets, ["GEMMA_API_KEY"]);

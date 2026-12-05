@@ -106,6 +106,12 @@ export interface TutorTransportEvents {
    * adapter whose SDK streams the text while it plays can report it (LiveKit, report `afbb6cf3`).
    */
   onPartial?(role: TranscriptLine["role"], text: string | null): void;
+  /**
+   * A line about a slow start, shown while connecting (LiveKit: the tutor's model waking up,
+   * `LIVEKIT_WARMUP_ATTRIBUTE`); `null` clears it. Optional: only an adapter that can know why a
+   * start is slow reports it.
+   */
+  onProgress?(message: string | null): void;
   onTurnCorrected(previous: string, corrected: string): void;
   onEnd(reason: TutorEndReason): void;
   onError(message: string): void;

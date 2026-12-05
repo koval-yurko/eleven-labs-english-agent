@@ -40,6 +40,7 @@ import {
   utf8ByteLength,
   type TutorWireMessage,
 } from "./src/tutor/livekit-wire";
+import { encodeWarmup, parseWarmup, warmupLine } from "./src/tutor/livekit-wire";
 import {
   MAX_DEBUG_DATA_KEYS,
   MAX_DEBUG_DATA_VALUE,
@@ -1034,6 +1035,19 @@ console.log(`checked debug-report properties (${DEBUG_CODES.length} codes)`);
   eq("customization: the key may itself hold a dot", parseCustomizationTarget("tts.voice.id"), { stage: "tts", key: "voice.id" });
   eq("customization: unknown kind is rejected", isCustomizationSchema({ fields: [{ key: "k", label: "L", target: "tts.voice", kind: "text", default: "" }] }), false);
   console.log("checked customization properties");
+}
+
+// tutor.warmup: what the worker publishes while its LLM starts, and the line the phone shows.
+{
+  const w = { phase: "starting" as const, elapsedS: 65, limitS: 360 };
+  eq("warmup: round-trips", parseWarmup(encodeWarmup(w)), w);
+  eq("warmup: absent is null", parseWarmup(undefined), null);
+  eq("warmup: not JSON is null", parseWarmup("{"), null);
+  eq("warmup: an unknown phase is null", parseWarmup(JSON.stringify({ ...w, phase: "booting" })), null);
+  eq("warmup: a missing number is null", parseWarmup(JSON.stringify({ phase: "ready", limitS: 360 })), null);
+  eq("warmup: the line reads minutes and seconds", warmupLine(w), "⏳ starting the tutor's model — 1:05 (up to 6:00)");
+  eq("warmup: under a minute", warmupLine({ ...w, elapsedS: 7.9 }), "⏳ starting the tutor's model — 0:07 (up to 6:00)");
+  console.log("checked warmup properties");
 }
 
 if (failures.length > 0) {

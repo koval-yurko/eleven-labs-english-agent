@@ -97,28 +97,57 @@ export class OpenAiCompatLLM extends llm.LLM {
     return "openai-compat";
   }
 
-  /** `GET wakeUrl` until it stops answering 429/503; logs how long the endpoint took to be ready. */
+  /** The wake-up in flight, shared by `prewarm` and `wake()`, so the endpoint gets one at a time. */
+  #wakeup: Promise<boolean> | undefined;
+
+  /** How long `wake()` may take before it gives up; `undefined` when there is nothing to wake. */
+  get wakeLimitMs(): number | undefined {
+    return this.#opts.wakeUrl ? WAKE_LIMIT_MS : undefined;
+  }
+
+  /**
+   * Resolves `true` once `GET wakeUrl` answers 2xx, `false` if it gives up (time limit, another
+   * status, abort). Started by the session's `prewarm`; the worker awaits the same promise before it
+   * tells the phone the tutor is ready (`agent.ts`).
+   */
+  wake(signal?: AbortSignal): Promise<boolean> {
+    if (!this.#opts.wakeUrl) return Promise.resolve(true);
+    this.#wakeup ??= this.#wakeLoop(this.#opts.wakeUrl, signal ?? new AbortController().signal);
+    return this.#wakeup;
+  }
+
   protected override async _prewarmImpl(signal: AbortSignal): Promise<void> {
-    const { wakeUrl } = this.#opts;
-    if (!wakeUrl) return;
+    await this.wake(signal);
+  }
+
+  /** `GET wakeUrl` until it stops answering 429/503 (or a network error); logs how long it took. */
+  async #wakeLoop(wakeUrl: string, signal: AbortSignal): Promise<boolean> {
     const t0 = Date.now();
     const log = (message: string) => console.log(`[openai-compat ${this.#opts.model}] ${message}`);
     while (!signal.aborted) {
-      const res = await fetch(wakeUrl, { headers: authHeaders(this.#opts), signal });
-      await res.body?.cancel();
-      if (res.status !== 429 && res.status !== 503) {
-        log(`wake-up HTTP ${res.status} after ${Date.now() - t0}ms`);
-        return;
+      let waitS: number;
+      try {
+        const res = await fetch(wakeUrl, { headers: authHeaders(this.#opts), signal });
+        await res.body?.cancel();
+        if (res.status !== 429 && res.status !== 503) {
+          log(`wake-up HTTP ${res.status} after ${Date.now() - t0}ms`);
+          return res.ok;
+        }
+        const header = res.headers.get("retry-after");
+        waitS = header !== null && Number.isFinite(Number(header)) ? Number(header) : 30;
+        log(`starting (${res.status}), asking again in ${waitS}s`);
+      } catch (e) {
+        if (signal.aborted) break;
+        waitS = 5;
+        log(`wake-up request failed (${e instanceof Error ? e.message : String(e)}), asking again in ${waitS}s`);
       }
       if (Date.now() - t0 > WAKE_LIMIT_MS) {
         log(`still starting after ${Date.now() - t0}ms, wake-up gives up`);
-        return;
+        return false;
       }
-      const header = res.headers.get("retry-after");
-      const retryAfterS = header !== null && Number.isFinite(Number(header)) ? Number(header) : 30;
-      log(`starting (${res.status}), asking again in ${retryAfterS}s`);
-      await sleep(retryAfterS * 1000, signal);
+      await sleep(waitS * 1000, signal);
     }
+    return false;
   }
 
   chat({

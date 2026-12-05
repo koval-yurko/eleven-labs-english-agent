@@ -32,11 +32,14 @@ import {
   LIVEKIT_LIFECYCLE,
   LIVEKIT_RPC,
   LIVEKIT_STREAM,
+  LIVEKIT_WARMUP_ATTRIBUTE,
   decodeWireMessage,
+  encodeWarmup,
   encodeWireMessage,
   type LiveKitDispatchMetadata,
   type TurnRecord,
 } from "@tutor/shared/tutor/livekit-wire";
+import { OpenAiCompatLLM } from "./openai-compat-llm.ts";
 
 import type { AutoContinue } from "./auto-continue.ts";
 import { wireAutoContinue } from "./auto-continue-wiring.ts";
@@ -132,6 +135,11 @@ const CHUNK_MAX_TOKENS = 640;
 
 /** Between the last word of a finished lesson and closing the room. */
 const LESSON_END_GRACE_MS = 1500;
+/** How often the `tutor.warmup` attribute is refreshed while the LLM starts; each refresh keeps the phone waiting. */
+const WARMUP_TICK_MS = 5000;
+/** A model that answers within this needs no progress line at all. */
+const WARMUP_SHOW_AFTER_MS = 1500;
+const MODEL_DID_NOT_START_MESSAGE = "The tutor's model did not start in time. Please try again in a minute.";
 
 /** The sentence when the voice is failing and the account does not say why. */
 const NO_VOICE_MESSAGE =
@@ -403,6 +411,38 @@ export default defineAgent({
         `turn plan ${metadata.turnPlan ?? `${DEFAULT_TURN_PLAN} (default)`}` +
         (backend ? "" : " — no grant, writing nothing back"),
     );
+
+    /**
+     * An LLM that scales to 0 (our own endpoints) can take minutes to start. `tutor.ready` waits for
+     * it, because the phone sends its kickoff the moment it sees ready and a cold model would fail
+     * that first reply. Meanwhile `tutor.warmup` tells the phone how long it has waited: each refresh
+     * restarts the phone's ready timer and updates its progress line. A model that never starts ends
+     * the lesson with a sentence instead of leaving the phone connecting.
+     */
+    const wakeLimitMs = tutorLlm instanceof OpenAiCompatLLM ? tutorLlm.wakeLimitMs : undefined;
+    if (tutorLlm instanceof OpenAiCompatLLM && wakeLimitMs !== undefined) {
+      const t0 = Date.now();
+      let shown = false;
+      const publish = (phase: "starting" | "ready") => {
+        shown = true;
+        const warmup = { phase, elapsedS: Math.round((Date.now() - t0) / 1000), limitS: Math.round(wakeLimitMs / 1000) };
+        return ctx.room.localParticipant
+          ?.setAttributes({ [LIVEKIT_WARMUP_ATTRIBUTE]: encodeWarmup(warmup) })
+          .catch((e: unknown) => console.error(`[worker] tutor.warmup → ${String(e)}`));
+      };
+      const first = setTimeout(() => void publish("starting"), WARMUP_SHOW_AFTER_MS);
+      const ticker = setInterval(() => void publish("starting"), WARMUP_TICK_MS);
+      const awake = await tutorLlm.wake().finally(() => {
+        clearTimeout(first);
+        clearInterval(ticker);
+      });
+      console.log(`[worker] model ${awake ? "awake" : "did not start"} after ${Date.now() - t0}ms`);
+      if (shown) await publish("ready");
+      if (!awake) {
+        await failLesson(MODEL_DID_NOT_START_MESSAGE);
+        return;
+      }
+    }
 
     /**
      * `tutor.ready`, and the lesson does not exist for the phone until this lands: its adapter
