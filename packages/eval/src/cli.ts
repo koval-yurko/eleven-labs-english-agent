@@ -4,12 +4,13 @@
 // Usage: pnpm eval <suite> [--models a,b] [--split <split>] [--no-judge] [--dry-run]
 //   pnpm eval:plan <suite>   checks every example and rebuilds every request; no LLM call.
 //   --models defaults to EVAL_MODELS, then to the suite's default candidates.
-// Keys: LANGSMITH_API_KEY, ANTHROPIC_API_KEY (judge, Claude candidates), the candidates' own keys.
-// Read from the shell, then services/voice-worker/.env (model keys), then services/api/.env.
+// Keys: LANGSMITH_API_KEY; the judge's CLAUDE_OCP_URL + CLAUDE_OCP_KEY (or ANTHROPIC_API_KEY); the candidates' own keys.
+// Read from the shell, then packages/eval/.env (CLAUDE_OCP_URL / CLAUDE_OCP_KEY for the judge),
+// then services/voice-worker/.env (model keys), then services/api/.env.
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-for (const dir of ["../../../services/voice-worker/", "../../../services/api/"]) {
+for (const dir of ["../", "../../../services/voice-worker/", "../../../services/api/"]) {
   const file = fileURLToPath(new URL(`${dir}.env`, import.meta.url));
   // Never overrides a variable already set: the shell wins, then the first file.
   if (existsSync(file)) process.loadEnvFile(file);

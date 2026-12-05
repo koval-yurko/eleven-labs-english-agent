@@ -60,33 +60,26 @@ export interface Judge {
   stats: { expected: number; judged: number };
 }
 
-/**
- * An LLM judge: scores `keys` 1-5 plus a note, from a JSON answer checked with zod. `build` returns
- * null for an example the judge must skip (a failed reply, no reference). A call that fails counts
- * as expected but not judged, so the summary can refuse to pass a partial score as a whole one.
- * Anthropic SDK, not LangChain: the 5.5 models refuse the forced tool choice LangChain's structured
- * output sends.
- */
-export function llmJudge(opts: {
-  model: string;
-  system: string;
-  keys: readonly string[];
-  build: (args: EvaluatorArgs) => Promise<JudgeRequest | null> | JudgeRequest | null;
-}): Judge {
+/** The OCP proxy (Claude behind an OpenAI Chat Completions API), when CLAUDE_OCP_URL and CLAUDE_OCP_KEY are set. */
+export function ocpEnv(env: NodeJS.ProcessEnv = process.env): { url: string; key: string } | null {
+  const url = env.CLAUDE_OCP_URL?.trim();
+  const key = env.CLAUDE_OCP_KEY?.trim();
+  return url && key ? { url: url.replace(/\/+$/, ""), key } : null;
+}
+
+/** The judge can run: through the proxy or with an Anthropic key. */
+export const hasJudgeEnv = () => ocpEnv() !== null || Boolean(process.env.ANTHROPIC_API_KEY?.trim());
+
+type Ask = (model: string, system: string, request: JudgeRequest) => Promise<string>;
+
+/** Anthropic SDK, with prompt caching on the repeated part. */
+function anthropicAsk(): Ask {
   const anthropic = new Anthropic();
-  const Verdict = z.object({
-    ...Object.fromEntries(opts.keys.map((k) => [k, z.number().int().min(1).max(5)])),
-    note: z.string(),
-  });
-  const stats = { expected: 0, judged: 0 };
-  const evaluator = async (args: EvaluatorArgs): Promise<{ results: EvaluationResult[] }> => {
-    const request = await opts.build(args);
-    if (!request) return { results: [] };
-    stats.expected += 1;
+  return async (model, system, request) => {
     const res = await anthropic.messages.create({
-      model: opts.model,
+      model,
       max_tokens: 4096,
-      system: opts.system,
+      system,
       messages: [
         {
           role: "user",
@@ -97,7 +90,60 @@ export function llmJudge(opts: {
         },
       ],
     });
-    const text = res.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+    return res.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+  };
+}
+
+/**
+ * The OCP proxy over plain fetch. No prompt caching (the proxy has none). A status other than 200
+ * or an `error` body throws, so the call counts as not judged. docs/2026-12-05-ocp-claude-proxy-for-eval.md.
+ */
+export function ocpAsk(ocp: { url: string; key: string }, fetchFn: typeof fetch = fetch): Ask {
+  return async (model, system, request) => {
+    const res = await fetchFn(`${ocp.url}/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${ocp.key}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        model,
+        max_tokens: 4096,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: [request.cached, request.text].filter(Boolean).join("\n\n") },
+        ],
+      }),
+    });
+    const body = (await res.json().catch(() => ({}))) as { choices?: { message?: { content?: string | null } }[]; error?: { message?: string } };
+    if (!res.ok || body.error) throw new Error(`OCP judge HTTP ${res.status}: ${body.error?.message ?? "no error message"}`);
+    return body.choices?.[0]?.message?.content ?? "";
+  };
+}
+
+/**
+ * An LLM judge: scores `keys` 1-5 plus a note, from a JSON answer checked with zod. `build` returns
+ * null for an example the judge must skip (a failed reply, no reference). A call that fails counts
+ * as expected but not judged, so the summary can refuse to pass a partial score as a whole one.
+ * Through the OCP proxy when its env is set, else the Anthropic SDK (not LangChain: the 5.5 models
+ * refuse the forced tool choice LangChain's structured output sends).
+ */
+export function llmJudge(opts: {
+  model: string;
+  system: string;
+  keys: readonly string[];
+  build: (args: EvaluatorArgs) => Promise<JudgeRequest | null> | JudgeRequest | null;
+  ask?: Ask;
+}): Judge {
+  const ocp = ocpEnv();
+  const ask = opts.ask ?? (ocp ? ocpAsk(ocp) : anthropicAsk());
+  const Verdict = z.object({
+    ...Object.fromEntries(opts.keys.map((k) => [k, z.number().int().min(1).max(5)])),
+    note: z.string(),
+  });
+  const stats = { expected: 0, judged: 0 };
+  const evaluator = async (args: EvaluatorArgs): Promise<{ results: EvaluationResult[] }> => {
+    const request = await opts.build(args);
+    if (!request) return { results: [] };
+    stats.expected += 1;
+    const text = await ask(opts.model, opts.system, request);
     const verdict = Verdict.parse(JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1))) as Record<string, number | string>;
     stats.judged += 1;
     return {

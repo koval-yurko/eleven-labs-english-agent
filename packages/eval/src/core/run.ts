@@ -3,7 +3,7 @@ import { evaluate } from "langsmith/evaluation";
 import type { Example } from "langsmith/schemas";
 import type { z } from "zod";
 
-import type { Evaluator, Judge, TimedOutput } from "./evaluators.ts";
+import { hasJudgeEnv, type Evaluator, type Judge, type TimedOutput } from "./evaluators.ts";
 import { judgeIncomplete, summaryTable, type CandidateResult } from "./summary.ts";
 
 /**
@@ -69,8 +69,8 @@ export async function runSuite(suite: Suite, client: Client, opts: RunOptions): 
     console.error(examples.length ? "✗ No candidate can run." : `✗ ${suite.dataset} has no examples: build it with its skill first.`);
     return 1;
   }
-  if (opts.judge && !process.env.ANTHROPIC_API_KEY) {
-    console.error("✗ The judge needs ANTHROPIC_API_KEY (or pass --no-judge).");
+  if (opts.judge && !hasJudgeEnv()) {
+    console.error("✗ The judge needs CLAUDE_OCP_URL + CLAUDE_OCP_KEY or ANTHROPIC_API_KEY (or pass --no-judge).");
     return 1;
   }
 

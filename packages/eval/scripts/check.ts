@@ -6,7 +6,7 @@ process.env.ANTHROPIC_API_KEY ??= "check-only";
 
 const { llm } = await import("@livekit/agents");
 const { createLlmFor } = await import("@tutor/llm/llm-profiles");
-const { latency, sameSet } = await import("../src/core/evaluators.ts");
+const { latency, llmJudge, ocpAsk, ocpEnv, sameSet } = await import("../src/core/evaluators.ts");
 const { fill, systemTemplateOf } = await import("../src/core/prompts.ts");
 const { judgeIncomplete, percentile, summaryTable } = await import("../src/core/summary.ts");
 const { TutorInputs, TutorReference } = await import("../src/suites/tutor-turns/schema.ts");
@@ -60,6 +60,27 @@ assert.ok(TutorReference.safeParse({ output: null, tool_calls: ["lesson_complete
 assert.equal(profileOf("custom-qwen3-32b:no-tools"), "custom-qwen3-32b");
 assert.ok(missingFor("no-such-model").length > 0);
 assert.deepEqual(SUITES.map((s) => s.name), ["tutor-turns"]);
+
+// The judge through the OCP proxy: one OpenAI chat request, the verdict parsed, a proxy error not judged.
+{
+  assert.equal(ocpEnv({ CLAUDE_OCP_URL: "https://p/v1/", CLAUDE_OCP_KEY: "k" })?.url, "https://p/v1");
+  assert.equal(ocpEnv({ CLAUDE_OCP_URL: "https://p/v1" }), null);
+  const sent: { url: string; init: RequestInit }[] = [];
+  const reply = (status: number, body: unknown) => (async (url: string, init: RequestInit) => {
+    sent.push({ url, init });
+    return new Response(JSON.stringify(body), { status });
+  }) as unknown as typeof fetch;
+  const ok = reply(200, { choices: [{ message: { content: 'Sure: {"overall": 4, "note": "fine"}' } }] });
+  const judge = llmJudge({ model: "claude-opus-5-5", system: "S", keys: ["overall"], build: () => ({ cached: "C", text: "T" }), ask: ocpAsk({ url: "https://p/v1", key: "k" }, ok) });
+  const scored = await judge.evaluator({ inputs: {}, outputs: {} });
+  assert.deepEqual(scored.results, [{ key: "overall", score: 4, comment: "fine" }]);
+  assert.equal(sent[0]!.url, "https://p/v1/chat/completions");
+  assert.equal((sent[0]!.init.headers as Record<string, string>).authorization, "Bearer k");
+  assert.deepEqual(JSON.parse(String(sent[0]!.init.body)).messages, [{ role: "system", content: "S" }, { role: "user", content: "C\n\nT" }]);
+  const failing = llmJudge({ model: "m", system: "S", keys: ["overall"], build: () => ({ text: "T" }), ask: ocpAsk({ url: "https://p/v1", key: "k" }, reply(500, { error: { message: "no model" } })) });
+  await assert.rejects(failing.evaluator({ inputs: {}, outputs: {} }), /HTTP 500: no model/);
+  assert.deepEqual(failing.stats, { expected: 1, judged: 0 });
+}
 
 // The mirror: a changed example keeps its id (updated in place), so earlier experiments still find it.
 {
