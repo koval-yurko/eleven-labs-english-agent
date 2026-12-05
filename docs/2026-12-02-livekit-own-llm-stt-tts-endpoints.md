@@ -431,3 +431,117 @@ Routes:
 no streaming and no tools, so it cannot run a voice lesson without changes on the server: at
 least a streamed OpenAI-compatible chat route. Its vLLM could serve that route directly. `/extract`
 suits background jobs such as word enrichment, not the tutor.
+
+## 9. Fit check: TTS-B Qwen3-TTS (voice clone) (2026-12-05)
+
+Source: `api/tts-b-qwen3-tts.json`. Tested live with `TTS_B_API_KEY` from a Mac, temporary scripts
+outside the repo (deleted).
+
+Qwen3-TTS 1.7B Base on vLLM-Omni, on an NVIDIA L4 (Modal), behind the same gateway as LLM-A:
+`x-api-key`, scales to 0, `GET /health` to wake, 429 while a container starts.
+
+- `POST /v1/audio/speech`: an OpenAI-shaped body, plus `ref_audio` (a data URL of a 5–10 s WAV clip),
+  `ref_text` (its exact words) and `language`. There are no fixed voices: every request clones
+  `ref_audio` again. With `stream: true`, `response_format: "pcm"` and `stream_format: "audio"` the
+  answer is raw 16-bit mono PCM at 24 kHz, as it is made.
+- One request carries the whole text. There is no WebSocket and no way to stream text in.
+
+Live numbers (warm, from the Mac):
+
+| Measure | Result |
+|---|---|
+| Cold start (`GET /health` → 200) | 179 s |
+| **First synthesis after `/health` 200** | **28.7 s** (later calls: ~1.2 s) |
+| First audio, one sentence | 1.0–1.4 s (12 to 102 chars) |
+| Speed (RTF, time / audio) | 0.85–0.94 alone; ~1.04 for the first of 2 requests at once |
+| 2 requests at once | Both answer (batched): 6.9 s for both, against 9.6 s one after the other |
+| `ref_audio` size | 253 KB (16 kHz) and 377 KB (24 kHz) give the same latency |
+| Gateway round trip (`/health`, warm) | ~350 ms |
+
+The cloned voice is clear: STT-A transcribed 12.6 s of its output word for word.
+
+**Plugin: yes, as a custom `tts.TTS`.** The LiveKit OpenAI TTS plugin does not fit: it cannot send
+`ref_audio`, `ref_text`, `stream_format` or the `x-api-key` header. The plugin we need:
+
+- `TTS` with `capabilities.streaming: false`, 24 kHz mono; `synthesize(text)` returns a `ChunkedStream`
+  that POSTs one sentence and pushes the PCM as frames as it arrives. The session wraps it in
+  `tts.StreamAdapter` (sentence tokenizer), the same shape as `VoiceboxTTS` in `http` mode.
+- **A limit of 2 requests at once.** The Node `StreamAdapter` starts a request for every sentence the
+  moment the sentence arrives and plays them in order. One request ahead hides the 1.2 s start of the
+  next sentence; 10 at once (a long chunk) would push every request below real time.
+- The reference clip and its text in the profile (a file in the worker, read once). The profile key
+  names the voice, as for Voicebox.
+- The same wake-up as `OpenAiCompatLLM` (`GET /health`, 429/503, a hard limit), **plus one short
+  synthesis after it**, because `/health` answers 200 before the model can synthesize quickly.
+- A gateway URL, so it runs on the LiveKit Cloud worker as well as on the Mac.
+
+**Needs on the model side** (filed 2026-12-05: [#2](https://github.com/koval-yurko/custom-models-inference/issues/2) warm-up, [#3](https://github.com/koval-yurko/custom-models-inference/issues/3) speed, [#5](https://github.com/koval-yurko/custom-models-inference/issues/5) voice id and text streaming):
+
+1. **`/health` must warm the pipeline.** Today the first synthesis after a 200 takes 28.7 s. The
+   server should run one synthesis before it answers 200. (We can work around it, see above.)
+2. **Speed.** RTF 0.85–0.94 on an L4 leaves almost no margin: 2 requests at once already run slower
+   than real time, and a short sentence leaves a gap of about 1 s before the next one. A faster GPU
+   would make the voice safe.
+3. Nice to have: a voice id (upload the reference once). It saves ~250–380 KB per sentence; it did
+   not change latency in this test.
+4. Nice to have: a WebSocket that takes text as it streams (like Voicebox `/tts/ws`). That removes
+   the sentence-by-sentence start cost.
+
+## 10. Fit check: STT-A Qwen3-ASR + speakers (2026-12-05)
+
+Source: `api/stt-a-qwen3-asr-diar.json`. Tested live with `SST_A_API_KEY` (the name in `.env` has this
+spelling), temporary scripts outside the repo (deleted).
+
+Qwen3-ASR 1.7B, Qwen3-ForcedAligner 0.6B and pyannote speaker diarization, on an NVIDIA L4 (Modal),
+image `0.2.8`, same gateway rules. Built for files and evaluation (uploads, versions, speakers,
+WER/DER scores). The one route a voice agent can use:
+
+- `POST /v1beta/interactions`: a Gemini Interactions body with **one whole audio clip** (base64 in
+  `data`, up to 20 MB, or a bucket URI) and a `transcription_config` (`language_codes`, `mode`:
+  `verbatim` or `smart`, optional diarization and word timestamps). The answer is the whole
+  transcript (`output_text`). **No streaming, no interim results.** One request at a time per container.
+
+Live numbers (warm, from the Mac, `verbatim`, `language_codes: ["en"]`, no diarization):
+
+| Measure | Result |
+|---|---|
+| Cold start (`GET /health` → 200) | 191 s |
+| First transcription after `/health` 200 | 8.3 s (later calls: below 2.4 s) |
+| 1 word ("Yes.") | 0.71–0.86 s |
+| 5.7 s clip | 1.6–1.7 s |
+| 12.6 s clip | 2.3 s |
+| With diarization and word timestamps | +0.3 to +1.9 s |
+| 2 requests at once | Both answer; the second waits (1.6 s and 2.3 s) |
+| Accuracy | Word for word on both test clips, with punctuation |
+
+**Plugin: yes, as a custom `stt.STT` with `capabilities.streaming: false`.** The session already has a
+VAD (its default Silero `InferenceVAD`), and for a non-streaming STT `voice.Agent` wraps it in
+`stt.StreamAdapter`: the VAD cuts each utterance and the plugin's `_recognize(buffer)` sends it as one
+16 kHz WAV. So the Node "no flush at end of speech" problem (§2.1) does not apply here. The plugin:
+
+- `_recognize`: WAV-encode the frames, POST `/v1beta/interactions` (`verbatim`, no diarization, no
+  timestamps; `language_codes` from the profile, or none for auto-detect), return one `FINAL_TRANSCRIPT`.
+- The same wake-up as the LLM, plus one short transcription after it (the first call takes 8 s).
+- A gateway URL, so it runs on LiveKit Cloud too. Voicebox STT runs only on the Mac (project memory).
+
+What the learner feels: each turn waits for the VAD silence, then 0.7–2.4 s for the transcript,
+before the LLM starts. Deepgram Flux and Voicebox STT give the text while the learner speaks, so the
+LLM starts sooner and preemptive generation can work. With STT-A there are no interim results, so
+the phone shows the learner's line only at the end of the turn.
+
+**Needs on the model side** (filed 2026-12-05: [#4](https://github.com/koval-yurko/custom-models-inference/issues/4) streaming route, [#2](https://github.com/koval-yurko/custom-models-inference/issues/2) warm-up):
+
+1. **For a real-time tutor: a streaming route.** A WebSocket that takes 16 kHz PCM and sends interim
+   and final results, as Voicebox `/stt/ws` does (§2.2). Then `VoiceboxSTT` could connect with a new
+   profile, with no new adapter code. Without it, STT-A works, but every turn is 0.7–2.4 s slower.
+2. **`/health` must warm the models** (first call 8.3 s), as for TTS-B.
+3. A light route or flag that does not load the aligner and diarization, if that lowers the fixed
+   ~0.7 s per call. Our test cannot tell how much of it is the gateway (~350 ms) and how much is the model.
+
+## 11. Cold start with our own STT, LLM and TTS together
+
+Each model is its own container: a lesson on LLM-A, STT-A and TTS-B wakes 3 containers, 3–5 min each.
+The worker must wake them **at the same time** and hold `tutor.ready` until all 3 answer (the
+`tutor.warmup` attribute already shows the wait). Each container scales to 0 after about 5 min idle:
+a lesson the learner pauses for more than 5 min starts cold again. Ask the model side for a longer
+idle time during a lesson, or let the worker call `/health` every few minutes while a lesson is open.
