@@ -25,12 +25,15 @@
     "dispatch:fixture": "tsx scripts/livekit-dispatch-fixture.ts",
     "report": "tsx scripts/report.ts",
     "verify:reports": "tsx scripts/verify-debug-reports.ts",
-    "livekit:cost": "tsx scripts/livekit-cost.ts"
+    "livekit:cost": "tsx scripts/livekit-cost.ts",
+    "sync:prompts": "tsx src/agent/sync-langsmith-prompts.ts",
+    "sync:prompts:plan": "tsx src/agent/sync-langsmith-prompts.ts --dry-run"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.117.1",
     "@langchain/anthropic": "^0.3.0",
     "@langchain/core": "^0.3.0",
+    "@langchain/openai": "^0.6.17",
     "@modelcontextprotocol/server": "^2.0.0",
     "@supabase/supabase-js": "^2.107.0",
     "@tutor/shared": "workspace:*",

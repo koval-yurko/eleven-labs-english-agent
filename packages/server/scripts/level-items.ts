@@ -21,7 +21,7 @@ import { join } from "node:path";
 import process from "node:process";
 import dotenv from "dotenv";
 import { ENV_HOME } from "./env-home.mjs";
-import { hasAnthropicEnv } from "../src/llm";
+import { hasLlmEnv, llmRoute } from "../src/llm";
 import { hasSupabaseEnv } from "../src/supabase/server";
 import { listPendingItems, levelItems, resetLevelFlags, LEVEL_BATCH_SIZE } from "../src/levels";
 
@@ -49,12 +49,12 @@ if (!hasSupabaseEnv()) {
   console.error("✗ Missing NEXT_PUBLIC_SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY in .env.local / .env");
   process.exit(1);
 }
-if (!dryRun && !hasAnthropicEnv()) {
-  console.error("✗ Missing ANTHROPIC_API_KEY in .env.local / .env (not needed for --dry-run)");
+if (!dryRun && !hasLlmEnv()) {
+  console.error("✗ Missing CLAUDE_OCP_URL + CLAUDE_OCP_KEY or ANTHROPIC_API_KEY in .env.local / .env (not needed for --dry-run)");
   process.exit(1);
 }
 
-console.log(`▶ level:items${dryRun ? "  (dry run)" : ""}${force ? "  --force" : ""}${owner ? `  owner=${owner}` : ""}`);
+console.log(`▶ level:items  ${llmRoute()}${dryRun ? "  (dry run)" : ""}${force ? "  --force" : ""}${owner ? `  owner=${owner}` : ""}`);
 
 // ── force: clear the flag, then fall through to an ordinary sweep ─────────────────────────────
 // Before the plan is read, so the plan reflects what will actually happen. A dry run must change
