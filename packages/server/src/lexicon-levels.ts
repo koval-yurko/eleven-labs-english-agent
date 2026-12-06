@@ -124,7 +124,8 @@ export async function listPendingRows(
   const { rows } = await db.query<LexiconQueueRow>(
     `select key, text, ru
        from lexicon
-      where level is null and level_at is null
+      -- headword: forms (0022) are never shown, so they are never levelled.
+      where level is null and level_at is null and headword
       order by zipf desc, key
       ${opts.limit ? "limit $1" : ""}`,
     opts.limit ? [opts.limit] : [],

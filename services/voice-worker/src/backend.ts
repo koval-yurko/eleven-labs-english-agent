@@ -27,6 +27,8 @@ export interface AddWordsResult {
   added: { id: string; text: string }[];
   already_present: { id: string; text: string }[];
   skipped: string[];
+  /** Spelling fixes the API applied before storing. Optional: an older API does not send it. */
+  corrected?: { from: string; to: string }[];
 }
 
 export class Backend {
@@ -62,7 +64,9 @@ export class Backend {
       if (!res.ok) {
         // The status matters and the body usually says why: a 401 here is an expired or
         // mismatched grant, which is a deployment fault rather than a lesson fault.
-        console.error(`[backend] ${path} → HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+        console.error(
+          `[backend] ${path} → HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`,
+        );
         return null;
       }
       return res;

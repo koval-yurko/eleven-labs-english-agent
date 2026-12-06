@@ -30,10 +30,7 @@ export const OPTIONS = preflight;
 export const GET = withBearer(async (req, ownerId) => {
   const query = parseItemsQuery(searchParamsToBag(new URL(req.url).searchParams));
 
-  const [items, facets] = await Promise.all([
-    listItems(ownerId, query),
-    listItemFacets(ownerId),
-  ]);
+  const [items, facets] = await Promise.all([listItems(ownerId, query), listItemFacets(ownerId)]);
 
   const body: ItemsResponse = { items, facets };
   return json(body);
@@ -60,7 +57,7 @@ export const POST = withBearer(async (req, ownerId) => {
     return apiError(400, "bad_request", "text is required.");
   }
 
-  const result = await addWord(ownerId, body.text);
+  const result = await addWord(ownerId, body.text, { keepSpelling: body.keepSpelling === true });
   if (result.status === "added") scheduleWordJobs(deferAfter, ownerId);
 
   const response: AddWordResponse = result;

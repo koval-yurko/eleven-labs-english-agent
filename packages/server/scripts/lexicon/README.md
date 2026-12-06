@@ -36,6 +36,7 @@ cd ..
 
 python3 -m venv .venv && ./.venv/bin/pip install -r requirements.txt
 ./.venv/bin/python build_lexicon.py
+./.venv/bin/python build_forms.py    # data/forms.tsv.gz — word forms for the spelling gate (0022)
 ```
 
 `sources/` and `.venv/` are gitignored. Expect:

@@ -12,6 +12,7 @@
  */
 import { getServiceSupabase } from "./supabase/server";
 import { bumpWordPopularity, ownedOrUnowned } from "./lesson-items";
+import { correctSpelling } from "./spelling";
 import { clientDedupeKey, wordInputKey } from "@tutor/shared/words/key";
 import type { AddWordResult } from "@tutor/shared/words/types";
 
@@ -76,22 +77,34 @@ export async function resolveWords(
  *
  * Text that normalizes to nothing (punctuation only) still gets a row — `words_set_norm_key` falls
  * back to `lower(btrim(text))`, matching what lesson_items did.
+ *
+ * **A misspelled single word is stored fixed** (`interigate` → `interrogate`), and `correctedFrom`
+ * says what was typed so the caller can offer "Keep my spelling", which re-sends with
+ * `keepSpelling`. docs/2026-12-05-add-word-typo-correction.md.
  */
-export async function addWord(ownerId: string, rawText: string): Promise<AddWordResult> {
-  const text = wordInputKey(rawText);
-  if (!text) return { status: "empty", id: null, text: "", popularity: null };
+export async function addWord(
+  ownerId: string,
+  rawText: string,
+  opts: { keepSpelling?: boolean } = {},
+): Promise<AddWordResult> {
+  const typed = wordInputKey(rawText);
+  if (!typed) return { status: "empty", id: null, text: "", popularity: null };
+
+  const fix = opts.keepSpelling ? null : await correctSpelling(ownerId, typed);
+  const text = fix ? wordInputKey(fix.text) : typed;
+  const corrected = fix ? { correctedFrom: typed } : {};
 
   const resolved = await resolveWords(ownerId, [text]);
   const word = resolved.get(text);
   if (!word) return { status: "empty", id: null, text, popularity: null };
 
-  if (word.created) return { status: "added", id: word.id, text, popularity: 0 };
+  if (word.created) return { status: "added", id: word.id, text, popularity: 0, ...corrected };
 
   // The bump is the whole difference between this branch and a no-op. It must not be able to fail
   // the add, though: the word IS in the collection either way, and reporting an error for a counter
   // would turn a correct answer into a broken one.
   const popularity = await bumpWordPopularity(ownerId, word.id).catch(() => null);
-  return { status: "already-present", id: word.id, text, popularity };
+  return { status: "already-present", id: word.id, text, popularity, ...corrected };
 }
 
 /**
@@ -132,6 +145,8 @@ export interface AddWordsResult {
   alreadyPresent: { id: string; text: string; popularity: number | null }[];
   /** Normalized to nothing, or a duplicate of an earlier entry in the SAME call. */
   skipped: string[];
+  /** Spelling fixes applied before storing: `from` as given, `to` as stored. */
+  corrected: { from: string; to: string }[];
 }
 
 /**
@@ -167,8 +182,21 @@ export async function addWords(
   const skipped: string[] = [];
   const texts: string[] = [];
   const seen = new Set<string>();
+  const corrected: AddWordsResult["corrected"] = [];
 
-  for (const raw of rawTexts) {
+  // Spelling first, so two spellings of one word dedupe below. "Correct everywhere" was the user's
+  // decision for voice and MCP too, even though nobody is watching to undo a wrong fix there.
+  const fixed = await Promise.all(
+    rawTexts.map(async (raw) => {
+      const typed = wordInputKey(raw);
+      const fix = typed ? await correctSpelling(ownerId, typed) : null;
+      if (!fix) return raw;
+      corrected.push({ from: typed, to: fix.text });
+      return fix.text;
+    }),
+  );
+
+  for (const raw of fixed) {
     const text = wordInputKey(raw);
     if (!text) {
       skipped.push(raw);
@@ -183,7 +211,7 @@ export async function addWords(
     texts.push(text);
   }
 
-  if (texts.length === 0) return { added: [], alreadyPresent: [], skipped };
+  if (texts.length === 0) return { added: [], alreadyPresent: [], skipped, corrected };
 
   const resolved = await resolveWords(ownerId, texts);
 
@@ -214,5 +242,5 @@ export async function addWords(
     })),
   );
 
-  return { added, alreadyPresent, skipped };
+  return { added, alreadyPresent, skipped, corrected };
 }

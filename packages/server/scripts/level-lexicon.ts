@@ -254,7 +254,7 @@ async function finish(manifest: BatchManifest, known?: LexiconQueueRow[]): Promi
     const written = await writeLevels(db, collected);
     console.log(`  wrote ${written} level(s); stamped ${collected.unanswered.length} as attempted`);
     const { rows: after } = await db.query<{ level: string | null; n: string }>(
-      `select level::text, count(*)::text n from lexicon group by 1 order by 1 nulls last`,
+      `select level::text, count(*)::text n from lexicon where headword group by 1 order by 1 nulls last`,
     );
     console.log(
       "\n  lexicon now: " + after.map((r) => `${r.level ?? "unlevelled"} ${r.n}`).join(" · "),

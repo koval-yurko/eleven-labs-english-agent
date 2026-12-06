@@ -29,7 +29,7 @@ export interface WordDetails {
 export interface ItemRow {
   id: string;
   norm_key: string;
-  text: string; 
+  text: string;
   kind: ItemKind;
   lesson_count: number;
   active_lesson_count: number;
@@ -54,6 +54,8 @@ export interface AddWordResult {
   id: string | null;
   text: string;
   popularity: number | null;
+  /** What the learner typed, when the server stored a spelling fix (`text`) instead. */
+  correctedFrom?: string;
 }
 
 export interface ItemFacet {
