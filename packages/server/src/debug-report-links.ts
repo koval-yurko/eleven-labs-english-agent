@@ -28,8 +28,8 @@ import { resolveVersion } from "./agent-registry";
  * That makes it a network call on a page render, which is why:
  *
  *  - it is **bounded by a timeout**. An operator page must not hang on LangSmith being slow, and a
- *    missing link is a far smaller loss than a page that never paints. Two round trips happen here
- *    — the run search and the project lookup `getRunUrl` does — so the budget covers both.
+ *    missing link is a far smaller loss than a page that never paints. Three round trips happen here
+ *    — the project lookup, the run search and the URL — so the budget covers all of them.
  *  - it **swallows everything**. The same posture every other LangSmith call in this repo takes: an
  *    observability read must never be able to fail the thing it observes.
  *
@@ -38,6 +38,8 @@ import { resolveVersion } from "./agent-registry";
  * search.
  */
 const LANGSMITH_LOOKUP_MS = 4000;
+/** LangSmith keeps traces 400 days at most (extended retention); older lessons have none to find. */
+const TRACE_LOOKBACK_MS = 400 * 24 * 60 * 60 * 1000;
 
 export async function langsmithTraceUrl(conversationId: string): Promise<string | null> {
   const project = process.env.LANGSMITH_PROJECT?.trim();
@@ -45,13 +47,20 @@ export async function langsmithTraceUrl(conversationId: string): Promise<string 
 
   const lookup = async (): Promise<string | null> => {
     const client = new Client();
-    for await (const run of client.listRuns({
-      projectName: project,
+    // runs.query / runs.getURL replace listRuns / getRunUrl (POST /runs/query stops on 2027-01-31).
+    // runs.query takes a project id, and looks back only 1 day unless min_start_time says otherwise.
+    const { id: projectId } = await client.readProject({ projectName: project });
+    for await (const run of client.runs.query({
+      project_ids: [projectId],
       filter: `eq(name, "lesson ${conversationId}")`,
-      isRoot: true,
-      limit: 1,
+      is_root: true,
+      min_start_time: new Date(Date.now() - TRACE_LOOKBACK_MS).toISOString(),
+      selects: ["ID", "TRACE_ID"],
+      page_size: 1,
     })) {
-      return await client.getRunUrl({ run, projectOpts: { projectName: project } });
+      if (!run.id || !run.trace_id) return null;
+      const { url } = await client.runs.getURL(run.id, { project_id: projectId, trace_id: run.trace_id });
+      return url ?? null;
     }
     return null;
   };

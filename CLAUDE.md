@@ -48,6 +48,8 @@ services/            # backends: things that run on a server, not something a pe
 packages/
   shared/            # @tutor/shared — pure core, zero runtime deps, shared by every app and service
   server/            # @tutor/server — backend domain core: src/ (data, jobs, agent registry), scripts/
+  llm/               # @tutor/llm — the worker's LLM adapters (createLlmFor, Claude, OpenAI-compatible) and tool definitions
+  eval/              # @tutor/eval — offline LLM evals: a generic core and one suite per LangSmith dataset
 supabase/migrations/ # Postgres schema, applied via pnpm db:migrate
 docs/                # research notes, date-stamped Markdown
 spec/PRD-base.md     # original product vision (reference)
@@ -70,6 +72,8 @@ pnpm lint              # ESLint across every package
 pnpm check:shared      # property checks for packages/shared
 pnpm db:migrate        # apply Supabase migrations (needs SUPABASE_DB_URL); :status to inspect
 pnpm sync:agents       # reconcile ElevenLabs agents with packages/server/src/agent/prompts/
+pnpm sync:prompts      # push new or changed tutor prompts to the LangSmith Prompt Hub
+pnpm eval <suite>      # run an LLM eval suite (e.g. tutor-turns) on its LangSmith dataset; eval:plan, eval:check
 pnpm level:items       # assign CEFR levels to unlevelled words
 pnpm enrich:words      # fill words.details (RU translations, forms, examples)
 pnpm lexicon:load      # load the lexicon; pnpm level:lexicon levels it
@@ -134,7 +138,9 @@ Native tooling. Verify with `pnpm config get node-linker` → must print `hoiste
   lockfile. See `docs/2026-06-27-agent-prompt-version-switching.md`.
 - **LLM access goes through LangChain.** `packages/server/src/llm.ts` builds a `ChatAnthropic`
   defaulting to `claude-opus-4-5` (override with `ANTHROPIC_MODEL`); with `LANGSMITH_API_KEY` set,
-  calls auto-trace to LangSmith.
+  calls auto-trace to LangSmith. With `CLAUDE_OCP_URL` + `CLAUDE_OCP_KEY` set, the word jobs and the
+  eval judge use the OCP proxy (Claude over OpenAI Chat Completions) instead
+  (`docs/2026-12-04-llm-eval-design-v2.md` §15).
 - **Transcript writes are sanitized by one function.** The action, the beacon route and the two
   post-call webhooks (ElevenLabs and Vapi) all upsert the same `conversation_id` row and all pass
   through `sanitizeTranscript` (`packages/shared/src/tutor/session.ts`), so the stored row doesn't

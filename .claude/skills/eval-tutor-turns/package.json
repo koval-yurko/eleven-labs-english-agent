@@ -1,0 +1,28 @@
+{
+  "name": "@tutor/eval-tutor-turns",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dataset": "tsx scripts/build.ts",
+    "dataset:plan": "tsx scripts/build.ts --dry-run",
+    "analyze": "tsx scripts/analyze.ts",
+    "check": "tsx scripts/check.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.107.0",
+    "@tutor/eval": "workspace:*",
+    "@tutor/shared": "workspace:*",
+    "langsmith": "^0.14.5"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.17.0",
+    "@types/node": "^22.10.2",
+    "eslint": "^9.17.0",
+    "tsx": "^4.22.4",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.18.1"
+  }
+}

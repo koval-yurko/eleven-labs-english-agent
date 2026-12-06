@@ -1,5 +1,5 @@
 import { llm } from "@livekit/agents";
-import { z } from "zod";
+import { LESSON_COMPLETE_TOOL, LESSON_COMPLETE_TOOL_FIRST } from "@tutor/llm/tools";
 
 /**
  * `lesson_complete`: how the tutor says a chunked lesson is over.
@@ -29,11 +29,8 @@ export function lessonCompleteTool(
 ) {
   if (toolFirst) {
     return llm.tool({
-      description:
-        "Call this once, when it is time to end the lesson, BEFORE you say your closing wrap-up, and " +
-        "with no other text in the same reply. It takes no arguments. After it returns, say a brief, " +
-        "warm wrap-up; the lesson then ends.",
-      parameters: z.object({}),
+      description: LESSON_COMPLETE_TOOL_FIRST.description,
+      parameters: LESSON_COMPLETE_TOOL_FIRST.parameters,
       execute: async (_args, { ctx }) => {
         callbacks.onComplete();
         ctx.speechHandle.addDoneCallback((handle) => {
@@ -44,10 +41,8 @@ export function lessonCompleteTool(
     });
   }
   return llm.tool({
-    description:
-      "Call this once, after your closing wrap-up, to end the lesson. It takes no arguments and " +
-      "nothing is said aloud for it. Never call it before the wrap-up is finished.",
-    parameters: z.object({}),
+    description: LESSON_COMPLETE_TOOL.description,
+    parameters: LESSON_COMPLETE_TOOL.parameters,
     execute: async (_args, { ctx }) => {
       callbacks.onComplete();
       await ctx.waitForPlayout();

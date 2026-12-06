@@ -5,6 +5,9 @@ packages:
   - "apps/*"
   - "services/*"
   - "packages/*"
+  # Eval dataset skills: each is a workspace package so its scripts can import their dependencies
+  # (no root node_modules under hoistingLimits). docs/2026-12-04-llm-eval-design-v2.md §3.
+  - ".claude/skills/eval-*"
 
 # React Native tooling (autolinking, CocoaPods, Gradle codegen) assumes a flat node_modules.
 # pnpm's default `isolated` linker is a symlink farm and breaks it with opaque codegen errors.

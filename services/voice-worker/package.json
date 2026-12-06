@@ -25,6 +25,7 @@
     "@livekit/agents-plugin-deepgram": "1.9.1",
     "@livekit/agents-plugin-elevenlabs": "1.9.1",
     "@livekit/rtc-node": "^0.13.35",
+    "@tutor/llm": "workspace:*",
     "@tutor/shared": "workspace:*",
     "ws": "^8.21.0",
     "zod": "4.4.3"

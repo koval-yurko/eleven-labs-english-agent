@@ -8,8 +8,8 @@ import { createServer, type ServerResponse } from "node:http";
 import process from "node:process";
 import { initializeLogger, ChatMessage, FunctionCall, FunctionCallOutput, tts, type ChatItem } from "@livekit/agents";
 
-import { CONTEXT_NOTE_PREFIX, applyCacheControl, buildAnthropicMessages, buildMessageParams, thinkingFor } from "./claude-request.ts";
-import { DEFAULT_MODEL } from "./claude-llm.ts";
+import { CONTEXT_NOTE_PREFIX, applyCacheControl, buildAnthropicMessages, buildMessageParams, thinkingFor } from "@tutor/llm/claude-request";
+import { DEFAULT_MODEL } from "@tutor/llm/claude-llm";
 import { isSilent, tapSpeech, type SpeechOutcome } from "./speech-watch.ts";
 import { TurnLedger, type LedgerLlmCall, type LedgerMessage } from "./turn-ledger.ts";
 import { TURN_PLANS, turnHandlingFor } from "./turn-plans.ts";
@@ -36,8 +36,8 @@ import {
   TTS_PROFILES,
 } from "./tts-profiles.ts";
 import { sessionVoice } from "./overrides.ts";
-import { OpenAiCompatLLM } from "./openai-compat-llm.ts";
-import { LLM_PROFILES, resolveLlmProfile } from "./llm-profiles.ts";
+import { OpenAiCompatLLM } from "@tutor/llm/openai-compat-llm";
+import { LLM_PROFILES, resolveLlmProfile } from "@tutor/llm/llm-profiles";
 import { lessonCompleteTool } from "./lesson-complete-tool.ts";
 import { llm as lkllm } from "@livekit/agents";
 import { z } from "zod";

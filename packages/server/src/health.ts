@@ -1,7 +1,7 @@
 import { getServiceSupabase, hasSupabaseEnv } from "./supabase/server";
 import { elevenLabsConfig } from "./config";
 import { activeVersions, resolveAgent } from "./agent-registry";
-import { hasAnthropicEnv } from "./llm";
+import { hasLlmEnv, llmRoute } from "./llm";
 import type { HealthCheck, HealthStatus } from "@tutor/shared/api";
 
 /** Result of a single integration health probe — the shape `/api/health` serves. */
@@ -83,11 +83,11 @@ export async function checkElevenLabs(): Promise<Check> {
   }
 }
 
-/** Anthropic/LangChain availability: the key is present (a live call happens via askClaude). */
+/** Claude availability for the word jobs: the OCP proxy or an Anthropic key is set. No live call. */
 export function checkAnthropic(): Check {
-  return hasAnthropicEnv()
-    ? { ok: true, detail: `key set · model ${process.env.ANTHROPIC_MODEL?.trim() || "claude-opus-4-8"}` }
-    : { ok: false, detail: "ANTHROPIC_API_KEY not set" };
+  return hasLlmEnv()
+    ? { ok: true, detail: `set · ${llmRoute()}` }
+    : { ok: false, detail: "neither CLAUDE_OCP_URL + CLAUDE_OCP_KEY nor ANTHROPIC_API_KEY is set" };
 }
 
 // ── the probe ────────────────────────────────────────────────────────────────────────────────

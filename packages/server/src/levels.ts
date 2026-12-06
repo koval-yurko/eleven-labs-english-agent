@@ -8,7 +8,7 @@
  * there is no retry/backoff and no scheduler.
  */
 import { z } from "zod";
-import { getChatModel } from "./llm";
+import { getStructuredModel } from "./llm";
 import { getServiceSupabase } from "./supabase/server";
 import { CEFR_LEVELS, type CefrLevel, type ItemKind } from "@tutor/shared/words/types";
 import { LEVEL_SYSTEM_PROMPT, buildLevelPrompt } from "./levels-prompt";
@@ -125,9 +125,7 @@ export async function listPendingItems(
 async function classifyBatch(items: PendingItem[]): Promise<Map<number, CefrLevel>> {
   // The shared 1024 default is sized for a chat turn; a 25-item reply can hit it, and truncation
   // throws on parse every time for that batch — a permanent failure dressed as a transient one.
-  const model = getChatModel({ maxTokens: 4096 }).withStructuredOutput(BatchSchema, {
-    name: "cefr_levels",
-  });
+  const model = getStructuredModel(BatchSchema, { name: "cefr_levels", maxTokens: 4096 });
 
   const res = await model.invoke([
     { role: "system", content: LEVEL_SYSTEM_PROMPT },

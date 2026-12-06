@@ -39,12 +39,12 @@ import {
   type LiveKitDispatchMetadata,
   type TurnRecord,
 } from "@tutor/shared/tutor/livekit-wire";
-import { OpenAiCompatLLM } from "./openai-compat-llm.ts";
+import { OpenAiCompatLLM } from "@tutor/llm/openai-compat-llm";
 
 import type { AutoContinue } from "./auto-continue.ts";
 import { wireAutoContinue } from "./auto-continue-wiring.ts";
 import { Backend, LEDGER_BATCH_SIZE } from "./backend.ts";
-import { createLlmFor, resolveLlmProfile } from "./llm-profiles.ts";
+import { createLlmFor, resolveLlmProfile } from "@tutor/llm/llm-profiles";
 import { createSttFor, resolveSttProfile } from "./stt-profiles.ts";
 import { QwenTTS } from "./qwen-tts.ts";
 import { createTtsFor, resolveTtsProfile } from "./tts-profiles.ts";
@@ -393,7 +393,7 @@ export default defineAgent({
         }
         /**
          * Added as a `system` item, which the request builder turns into a `[lesson app] …`
-         * USER-role marker rather than a system directive (`claude-request.ts`). And no reply is
+         * USER-role marker rather than a system directive (`@tutor/llm/claude-request`). And no reply is
          * generated: a context note tells the tutor what happened, it does not ask it to speak.
          */
         const chatCtx = agent.chatCtx.copy();
