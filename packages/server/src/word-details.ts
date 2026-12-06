@@ -18,7 +18,7 @@
  * may be partial, slow, and fallible — hence no retry/backoff and no scheduler.
  */
 import { z } from "zod";
-import { getChatModel } from "./llm";
+import { getStructuredModel } from "./llm";
 import { getServiceSupabase } from "./supabase/server";
 import type { ItemKind, WordDetails } from "@tutor/shared/words/types";
 import { DETAILS_SYSTEM_PROMPT, buildDetailsPrompt } from "./word-details-prompt";
@@ -37,7 +37,7 @@ export const CURRENT_DETAILS_VERSION = 1;
 export const DETAILS_BATCH_SIZE = 4;
 
 /** maxTokens for the batch call — wide enough for DETAILS_BATCH_SIZE full payloads without clipping
- *  the last one. (getChatModel defaults to 1024, sized for a chat turn.) */
+ *  the last one. (the chat model defaults to 1024, sized for a chat turn.) */
 const DETAILS_MAX_TOKENS = 8192;
 
 /**
@@ -219,9 +219,7 @@ export async function listPendingWords(
  * distinction is this function's contract, exactly as in the level job.
  */
 async function enrichBatch(items: PendingWord[]): Promise<Map<number, WordDetails>> {
-  const model = getChatModel({ maxTokens: DETAILS_MAX_TOKENS }).withStructuredOutput(BatchSchema, {
-    name: "word_details",
-  });
+  const model = getStructuredModel(BatchSchema, { name: "word_details", maxTokens: DETAILS_MAX_TOKENS });
 
   const res = await model.invoke([
     { role: "system", content: DETAILS_SYSTEM_PROMPT },

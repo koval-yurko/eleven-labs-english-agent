@@ -38,7 +38,12 @@
     "report": "pnpm --filter @tutor/server report",
     "verify:reports": "pnpm --filter @tutor/server verify:reports",
     "mobile": "pnpm --filter mobile start",
-    "distribute": "pnpm --filter mobile distribute"
+    "distribute": "pnpm --filter mobile distribute",
+    "sync:prompts": "pnpm --filter @tutor/server sync:prompts",
+    "sync:prompts:plan": "pnpm --filter @tutor/server sync:prompts:plan",
+    "eval": "pnpm --filter @tutor/eval eval",
+    "eval:plan": "pnpm --filter @tutor/eval eval --dry-run",
+    "eval:check": "pnpm --filter @tutor/eval check"
   },
   "devDependencies": {
     "prettier": "^3.4.2",

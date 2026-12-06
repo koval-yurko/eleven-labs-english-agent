@@ -60,6 +60,8 @@ WORKDIR /repo
 # depends on that leniency. docs/2026-10-10-services-split-hono-api.md §8 step 2.)
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/shared/package.json packages/shared/
+COPY packages/llm/package.json packages/llm/
+COPY packages/eval/package.json packages/eval/
 COPY packages/server/package.json packages/server/
 COPY services/voice-worker/package.json services/voice-worker/
 COPY services/api/package.json services/api/
@@ -74,11 +76,15 @@ COPY apps/feedback-tracker/package.json apps/feedback-tracker/
 # the whole workspace, so they are deleted the moment it has — the worker depends on none of them
 # (it reaches the backend over HTTP, never through `@tutor/server`).
 RUN pnpm install --frozen-lockfile --filter voice-worker... \
-  && rm -rf apps/mobile apps/tutor-web apps/feedback-tracker services/api packages/server
+  && rm -rf apps/mobile apps/tutor-web apps/feedback-tracker services/api packages/server packages/eval
 
-# Only the two packages that ship. The root `.dockerignore` keeps node_modules, build output and
-# the local `.env` out of the context entirely.
+# Only the packages that ship: the worker, the pure core and the LLM adapters (`@tutor/llm`, whose
+# `@livekit/agents` is a link to the worker's own copy, so the worker loads one instance). The root
+# `.dockerignore` keeps node_modules, build output and the local `.env` out of the context entirely.
+# The eval skills' manifests (.claude/skills/eval-*) are ignored with all of .claude: the install
+# relies on the measured leniency above for those workspace members.
 COPY packages/shared packages/shared
+COPY packages/llm packages/llm
 COPY services/voice-worker services/voice-worker
 
 # Download assets declared by installed plugins during the build, before any lesson starts.

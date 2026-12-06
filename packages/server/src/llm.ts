@@ -1,4 +1,7 @@
 import { ChatAnthropic } from "@langchain/anthropic";
+import { ChatOpenAI } from "@langchain/openai";
+import type { Runnable } from "@langchain/core/runnables";
+import type { z } from "zod";
 
 /**
  * LangChain + Anthropic (Claude) example. SERVER-ONLY — ANTHROPIC_API_KEY never reaches the
@@ -11,6 +14,46 @@ const DEFAULT_MODEL = "claude-opus-4-5";
 
 export function hasAnthropicEnv(): boolean {
   return Boolean(process.env.ANTHROPIC_API_KEY?.trim());
+}
+
+/**
+ * The OCP proxy: Claude behind an OpenAI Chat Completions API (Claude Code on a subscription).
+ * When CLAUDE_OCP_URL and CLAUDE_OCP_KEY are set, the word jobs use it instead of the Anthropic API.
+ * docs/2026-12-04-llm-eval-design-v2.md §15.
+ */
+function ocpEnv(): { url: string; key: string } | null {
+  const url = process.env.CLAUDE_OCP_URL?.trim();
+  const key = process.env.CLAUDE_OCP_KEY?.trim();
+  return url && key ? { url, key } : null;
+}
+
+/** A Claude route is configured: the OCP proxy or an Anthropic key. */
+export function hasLlmEnv(): boolean {
+  return ocpEnv() !== null || hasAnthropicEnv();
+}
+
+/** What the word jobs call, for health and logs: `ocp · <model>` or `anthropic · <model>`. */
+export function llmRoute(): string {
+  return `${ocpEnv() ? "ocp" : "anthropic"} · ${process.env.ANTHROPIC_MODEL?.trim() || DEFAULT_MODEL}`;
+}
+
+/**
+ * A model that answers with `schema`, on the proxy or the Anthropic API. The proxy refuses a forced
+ * tool choice (LangChain's default structured output), so it gets a JSON-schema response format.
+ * The proxy ignores `maxTokens`.
+ */
+export function getStructuredModel<T extends z.ZodTypeAny>(
+  schema: T,
+  opts: { name: string; maxTokens: number },
+): Runnable<Parameters<ChatAnthropic["invoke"]>[0], z.infer<T>> {
+  const ocp = ocpEnv();
+  if (!ocp) return getChatModel({ maxTokens: opts.maxTokens }).withStructuredOutput(schema, { name: opts.name });
+  return new ChatOpenAI({
+    apiKey: ocp.key,
+    configuration: { baseURL: ocp.url },
+    model: process.env.ANTHROPIC_MODEL?.trim() || DEFAULT_MODEL,
+    maxTokens: opts.maxTokens,
+  }).withStructuredOutput(schema, { name: opts.name, method: "jsonSchema" });
 }
 
 /**
