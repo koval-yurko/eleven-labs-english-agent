@@ -62,10 +62,15 @@ export async function fetchItem(getToken: TokenSource, id: string): Promise<Item
  * collection groups by `norm_key`, so adding a duplicate changes nothing on screen and reads as a
  * broken button unless the UI says so.
  */
-export async function addWord(getToken: TokenSource, text: string): Promise<AddWordResponse> {
+export async function addWord(
+  getToken: TokenSource,
+  text: string,
+  keepSpelling = false,
+): Promise<AddWordResponse> {
   const body = await apiFetch<unknown>(API_V2_ROUTES.items, getToken, {
     method: "POST",
-    body: JSON.stringify({ text } satisfies AddWordRequest),
+    // Without `keepSpelling` the server may store a spelling fix; `correctedFrom` then says so.
+    body: JSON.stringify({ text, keepSpelling } satisfies AddWordRequest),
   });
   if (!isAddWordResponse(body)) throw new Error("Malformed add-word response.");
   return body;

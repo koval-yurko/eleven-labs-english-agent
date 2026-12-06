@@ -549,6 +549,11 @@ function AddWordForm({
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "warn"; message: string } | null>(null);
+  // Set while the last add stored a spelling fix: what was typed, and whether the add CREATED the
+  // fixed word (then "Keep" deletes it; otherwise it was already there and stays).
+  const [undo, setUndo] = useState<{ typed: string; id: string | null; created: boolean } | null>(
+    null,
+  );
 
   // Memoised because `Autocomplete` re-runs its debounce effect whenever `search` changes
   // identity: an inline arrow would restart the timer on every keystroke's render and the request
@@ -562,8 +567,11 @@ function AddWordForm({
         label: s.text,
         badge: s.level,
         // Up to three glosses come back; two is what fits at phone width. The full set is on the
-        // word detail page, which renders `WordDetails.translations_ru`.
-        detail: s.ru.slice(0, 2).join(", "),
+        // word detail page, which renders `WordDetails.translations_ru`. A typo-tolerant row says
+        // so, since its word does not start with what was typed.
+        detail: [s.fuzzy ? "Did you mean?" : "", s.ru.slice(0, 2).join(", ")]
+          .filter(Boolean)
+          .join(" · "),
         // `wordId !== null` IS "already in your collection" — one column answers both questions
         // (0017), and the id rides along as the row's payload so the tap can act on it.
         marked: s.wordId !== null,
@@ -588,6 +596,7 @@ function AddWordForm({
    */
   async function openOwned(wordId: string) {
     setFeedback(null);
+    setUndo(null);
     try {
       await bumpPopularity(getToken, wordId);
     } catch {
@@ -602,9 +611,23 @@ function AddWordForm({
     if (!value || busy) return;
     setBusy(true);
     setFeedback(null);
+    setUndo(null);
     try {
       const result = await addWord(getToken, value);
-      if (result.status === "added") {
+      if (result.correctedFrom) {
+        // The server stored a spelling fix. Said, never silent, with a one-tap way back: about one
+        // fix in twenty is wrong (docs/2026-12-05-add-word-typo-correction.md §2.2).
+        clearSuggestionCache();
+        setUndo({ typed: result.correctedFrom, id: result.id, created: result.status === "added" });
+        setFeedback({
+          tone: "ok",
+          message:
+            result.status === "added"
+              ? `Added “${result.text}” — you typed “${result.correctedFrom}”.`
+              : `“${result.text}” is already in your collection — you typed “${result.correctedFrom}”.`,
+        });
+        setText("");
+      } else if (result.status === "added") {
         // The suggestion buckets carry an `owned` flag per row, and one of those rows just became
         // owned. Dropping the cache is cheaper than patching it and cannot be subtly wrong — the
         // next word the learner types refetches ~7 KB. `already-present` needs no clear: the flag
@@ -630,6 +653,24 @@ function AddWordForm({
       } else {
         setFeedback({ tone: "warn", message: "Type a word first." });
       }
+      await onAdded();
+    } catch {
+      setFeedback({ tone: "warn", message: "Couldn’t save that — check your connection." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** "Keep my spelling": undo the fix and store exactly what was typed. */
+  async function keepSpelling() {
+    if (!undo || busy) return;
+    setBusy(true);
+    try {
+      if (undo.created && undo.id) await deleteWord(getToken, undo.id);
+      const result = await addWord(getToken, undo.typed, true);
+      clearSuggestionCache();
+      setUndo(null);
+      setFeedback({ tone: "ok", message: `Kept your spelling: “${result.text}”.` });
       await onAdded();
     } catch {
       setFeedback({ tone: "warn", message: "Couldn’t save that — check your connection." });
@@ -680,6 +721,17 @@ function AddWordForm({
           It goes straight to your collection — you can put it in a lesson any time.
         </Muted>
       )}
+      {undo ? (
+        <View style={{ alignItems: "flex-start" }}>
+          <Button
+            variant="inline"
+            label={`Keep “${undo.typed}”`}
+            accessibilityLabel={`Keep your spelling, “${undo.typed}”, instead of the fix`}
+            disabled={busy}
+            onPress={() => void keepSpelling()}
+          />
+        </View>
+      ) : null}
     </Panel>
   );
 }

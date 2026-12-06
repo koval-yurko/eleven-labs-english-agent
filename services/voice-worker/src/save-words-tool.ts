@@ -61,6 +61,8 @@ export function saveWordsTool(backend: Backend) {
         added: result.added.map((w) => w.text),
         already_present: result.already_present.map((w) => w.text),
         skipped: result.skipped,
+        // So the tutor can say "saved as interrogate" rather than repeat the misspelling.
+        corrected: result.corrected ?? [],
       };
     },
   });

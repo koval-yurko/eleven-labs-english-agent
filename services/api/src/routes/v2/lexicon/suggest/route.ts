@@ -4,6 +4,7 @@ import { SUGGEST_BUCKET_LIMIT, SUGGEST_LIMIT } from "@tutor/shared/api";
 import { withBearer } from "../../../../lib/auth/bearer";
 import { json, preflight } from "../../../../lib/http";
 import { suggestWords } from "@tutor/server/suggestions";
+import { fuzzySuggest } from "@tutor/server/spelling";
 
 export const OPTIONS = preflight;
 
@@ -43,6 +44,12 @@ export const GET = withBearer(async (req, ownerId) => {
     ? Math.min(Math.max(Math.trunc(raw), 1), SUGGEST_BUCKET_LIMIT)
     : SUGGEST_LIMIT;
 
-  const body: SuggestResponse = { suggestions: await suggestWords(ownerId, prefix, limit) };
+  // `fuzzy=1`: typo-tolerant rows ("Did you mean"), which the client asks for only when the prefix
+  // search found nothing (docs/2026-12-05-add-word-typo-correction.md §3.3). Never a bucket.
+  const suggestions =
+    params.get("fuzzy") === "1"
+      ? await fuzzySuggest(ownerId, prefix, Math.min(limit, SUGGEST_LIMIT))
+      : await suggestWords(ownerId, prefix, limit);
+  const body: SuggestResponse = { suggestions };
   return json(body);
 });

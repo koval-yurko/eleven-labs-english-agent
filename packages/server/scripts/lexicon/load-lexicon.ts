@@ -5,11 +5,16 @@
 // table on it: new words inserted, changed words updated, words no longer in the artifact pruned.
 // Idempotent — re-running a second time reports zero changes.
 //
+// Also reads data/forms.tsv.gz (built by build_forms.py, committed): every wordfreq token with its
+// zipf, loaded as headword = false rows — the spelling corrector's real-word gate
+// (docs/2026-12-05-add-word-typo-correction.md §3.1). A headword always wins a key collision.
+//
 // Usage:
 //   pnpm lexicon:load                apply
 //   pnpm lexicon:load:plan           parse + validate + print the plan, touch nothing
 //   pnpm lexicon:load --no-prune     leave rows the artifact no longer contains
 //   pnpm lexicon:load --file=x.gz    load a different artifact
+//   pnpm lexicon:load --forms=x.gz   load a different forms file
 //
 // Requires SUPABASE_DB_URL — the same Postgres connection string scripts/migrate.mjs uses, not the
 // service_role API key. `pg` rather than the Supabase JS client because this is bulk DDL+DML in one
@@ -36,6 +41,8 @@ const prune = !argv.includes("--no-prune");
 const file =
   argv.find((a) => a.startsWith("--file="))?.split("=")[1] ??
   join(here, "data", "lexicon.jsonl.gz");
+const formsFile =
+  argv.find((a) => a.startsWith("--forms="))?.split("=")[1] ?? join(here, "data", "forms.tsv.gz");
 
 // One statement per batch. Small enough that a bad row names itself in the error, large enough
 // that 53k rows is ~27 round trips rather than 53k.
@@ -120,12 +127,37 @@ if (rows.length === 0) {
   process.exit(1);
 }
 
+// Forms: `word<TAB>zipf`, one per line. Only text and zipf; everything else stays empty.
+console.log(`  reading ${formsFile}`);
+const forms: { text: string; zipf: number }[] = [];
+let formLine = 0;
+const formLines = createInterface({
+  input: createReadStream(formsFile).pipe(createGunzip()),
+  crlfDelay: Infinity,
+});
+for await (const line of formLines) {
+  formLine++;
+  if (line.trim() === "") continue;
+  const [text, zipfRaw] = line.split("\t");
+  const zipf = Number(zipfRaw);
+  if (!text || !Number.isFinite(zipf)) {
+    console.error(`✗ ${formsFile}:${formLine} — expected "word<TAB>zipf"`);
+    process.exit(1);
+  }
+  forms.push({ text, zipf });
+}
+if (forms.length === 0) {
+  console.error("✗ forms file is empty — run build_forms.py first (see README.md)");
+  process.exit(1);
+}
+
 const leveled = rows.length - (byLevel.get("—") ?? 0);
 const spread = DB_LEVELS.map((l) => `${l} ${byLevel.get(l) ?? 0}`).join(" · ");
 console.log(
   `  ${rows.length} rows · ${leveled} levelled (${Math.round((leveled / rows.length) * 100)}%)`,
 );
 console.log(`  ${spread} · unlevelled ${byLevel.get("—") ?? 0}`);
+console.log(`  ${forms.length} word forms (headword = false unless also a headword)`);
 
 if (dryRun) {
   console.log("\n✅ dry run — artifact is valid, nothing written.");
@@ -161,24 +193,38 @@ try {
       level        cefr_level,
       level_source text,
       zipf         real not null,
-      ru           text[] not null
+      ru           text[] not null,
+      headword     boolean not null
     ) on commit drop
   `);
 
   for (let i = 0; i < rows.length; i += BATCH) {
     const slice = rows.slice(i, i + BATCH);
     await client.query(
-      `insert into lexicon_stage (key, text, level, level_source, zipf, ru)
+      `insert into lexicon_stage (key, text, level, level_source, zipf, ru, headword)
        select lesson_item_norm_key(r->>'text'),
               r->>'text',
               (r->>'level')::cefr_level,
               r->>'level_source',
               (r->>'zipf')::real,
-              coalesce(array(select jsonb_array_elements_text(r->'ru')), '{}')
+              coalesce(array(select jsonb_array_elements_text(r->'ru')), '{}'),
+              true
          from jsonb_array_elements($1::jsonb) r`,
       [JSON.stringify(slice)],
     );
     process.stdout.write(`\r  staged ${Math.min(i + BATCH, rows.length)}/${rows.length}`);
+  }
+  process.stdout.write("\n");
+
+  for (let i = 0; i < forms.length; i += BATCH) {
+    const slice = forms.slice(i, i + BATCH);
+    await client.query(
+      `insert into lexicon_stage (key, text, level, level_source, zipf, ru, headword)
+       select lesson_item_norm_key(r->>'text'), r->>'text', null, null, (r->>'zipf')::real, '{}', false
+         from jsonb_array_elements($1::jsonb) r`,
+      [JSON.stringify(slice)],
+    );
+    process.stdout.write(`\r  staged forms ${Math.min(i + BATCH, forms.length)}/${forms.length}`);
   }
   process.stdout.write("\n");
 
@@ -192,18 +238,20 @@ try {
 
   const before = await count("select count(*)::text as n from lexicon");
 
-  // `text` is NOT written here — the trigger derives `key` from it, and passing key explicitly
-  // would let the two drift. DISTINCT ON keeps the most frequent spelling of a folded collision.
+  // `key` is NOT written here — the trigger derives it from `text`, and passing key explicitly
+  // would let the two drift. DISTINCT ON keeps the headword over a form with the same key, then the
+  // most frequent spelling of a folded collision.
   const upsert = await client.query(`
-    insert into lexicon (text, level, level_source, zipf, ru)
-    select distinct on (key) text, level, level_source, zipf, ru
+    insert into lexicon (text, level, level_source, zipf, ru, headword)
+    select distinct on (key) text, level, level_source, zipf, ru, headword
       from lexicon_stage
      where key is not null
-     order by key, zipf desc, text
+     order by key, headword desc, zipf desc, text
     on conflict (key) do update set
       text         = excluded.text,
       zipf         = excluded.zipf,
       ru           = excluded.ru,
+      headword     = excluded.headword,
       -- Phase 1's LLM level pass writes level_source='job' straight into this table. A rebuild of
       -- the artifact must not throw that away: take the incoming level only when there is one
       -- (i.e. a human CEFR list vouched for the word), otherwise keep what is already there.

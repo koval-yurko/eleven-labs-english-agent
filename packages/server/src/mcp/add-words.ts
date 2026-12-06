@@ -60,6 +60,7 @@ const outputSchema = z.object({
     z.object({ id: z.string(), text: z.string(), popularity: z.number().nullable() }),
   ),
   skipped: z.array(z.string()),
+  corrected: z.array(z.object({ from: z.string(), to: z.string() })),
 });
 
 export function registerAddWords(server: McpServer, defer: Defer): void {
@@ -91,6 +92,7 @@ export function registerAddWords(server: McpServer, defer: Defer): void {
         added: result.added,
         already_present: result.alreadyPresent,
         skipped: result.skipped,
+        corrected: result.corrected,
       };
 
       return {
@@ -147,6 +149,11 @@ function summarize(r: z.infer<typeof outputSchema>): string {
   }
   if (r.skipped.length > 0) {
     lines.push(`Skipped ${r.skipped.length} (empty, or a duplicate of another entry in this call).`);
+  }
+  if (r.corrected.length > 0) {
+    lines.push(
+      `Spelling fixed before saving: ${r.corrected.map((c) => `${c.from} → ${c.to}`).join(", ")}`,
+    );
   }
   if (lines.length === 0) lines.push("Nothing to add.");
 

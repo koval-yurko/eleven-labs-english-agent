@@ -28,6 +28,7 @@ import * as lessons from "./routes/v2/lessons/route";
 import * as lessonById from "./routes/v2/lessons/[id]/route";
 import * as lessonItems from "./routes/v2/lessons/[id]/items/route";
 import * as suggest from "./routes/v2/lexicon/suggest/route";
+import * as correct from "./routes/v2/lexicon/correct/route";
 import * as livekitCollectionItems from "./routes/v2/livekit/collection-items/route";
 import * as livekitSessionEnd from "./routes/v2/livekit/session-end/route";
 import * as me from "./routes/v2/me/route";
@@ -78,6 +79,7 @@ const TABLE: [path: string, module: object][] = [
   ["/api/v2/lesson-items/:id", itemById],
 
   ["/api/v2/lexicon/suggest", suggest],
+  ["/api/v2/lexicon/correct", correct],
   ["/api/v2/sync/flush", syncFlush],
 
   ["/api/v2/ops/debug-reports", opsReports],

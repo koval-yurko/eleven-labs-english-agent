@@ -32,6 +32,7 @@ export const API_V2_ROUTES = {
   itemPopularity: `${API_V2}/lesson-items/popularity`,
   itemDelete: `${API_V2}/lesson-items/delete`,
   suggest: `${API_V2}/lexicon/suggest`,
+  correct: `${API_V2}/lexicon/correct`,
   debugReports: `${API_V2}/debug-reports`,
   opsDebugReports: `${API_V2}/ops/debug-reports`,
 } as const;
@@ -64,6 +65,22 @@ export const SUGGEST_BUCKET_LIMIT = 2000;
 export function suggestPath(prefix: string, limit: number = SUGGEST_LIMIT): string {
   return `${API_V2_ROUTES.suggest}?q=${encodeURIComponent(prefix)}&limit=${limit}`;
 }
+
+/** Typo-tolerant rows for an input the prefix search could not match (0022). */
+export function fuzzySuggestPath(text: string, limit: number = SUGGEST_LIMIT): string {
+  return `${suggestPath(text, limit)}&fuzzy=1`;
+}
+
+/** The spelling fix for one word, or `{ correction: null }` (0022). */
+export function correctPath(text: string): string {
+  return `${API_V2_ROUTES.correct}?q=${encodeURIComponent(text)}`;
+}
+
+/**
+ * A typed word shorter than this is never searched fuzzily: below 4 characters nearly everything
+ * is one slip from something.
+ */
+export const FUZZY_MIN_LENGTH = 4;
 
 /**
  * The web client's SAME-ORIGIN paths. Since the services split these are served by tutor-web
@@ -527,6 +544,11 @@ export function isItemDetailResponse(body: unknown): body is ItemDetailResponse 
 
 export interface AddWordRequest {
   text: string;
+  /**
+   * Store `text` exactly as typed. Without it the server fixes a misspelled single word and says so
+   * in `correctedFrom`. Set by "Keep my spelling" (docs/2026-12-05-add-word-typo-correction.md).
+   */
+  keepSpelling?: boolean;
 }
 
 export type AddWordResponse = AddWordResult;
@@ -560,6 +582,8 @@ export interface WordSuggestion {
   level: LexiconLevel | null;
   ru: string[];
   wordId: string | null;
+  /** A typo-tolerant match ("Did you mean"), not a prefix match. Absent on prefix rows. */
+  fuzzy?: boolean;
 }
 
 export interface SuggestResponse {
@@ -569,6 +593,17 @@ export interface SuggestResponse {
 export function isSuggestResponse(body: unknown): body is SuggestResponse {
   if (typeof body !== "object" || body === null) return false;
   return Array.isArray((body as Partial<SuggestResponse>).suggestions);
+}
+
+export interface CorrectResponse {
+  /** The word to store instead of what was typed; null to store it as typed. */
+  correction: WordSuggestion | null;
+}
+
+export function isCorrectResponse(body: unknown): body is CorrectResponse {
+  if (typeof body !== "object" || body === null || !("correction" in body)) return false;
+  const c = (body as CorrectResponse).correction;
+  return c === null || (typeof c === "object" && typeof c.text === "string");
 }
 
 export interface HealthCheck {

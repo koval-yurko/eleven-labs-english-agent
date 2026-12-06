@@ -25,7 +25,7 @@ import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 
 import { apiFetch } from "@/api";
 import { useAccessToken } from "@/lib/auth";
-import { clearSuggestionCache, fetchSuggestions } from "@/lib/suggestions";
+import { clearSuggestionCache, fetchCorrection, fetchSuggestions } from "@/lib/suggestions";
 import { newId } from "@/lib/ids";
 import { fetchLessonItems, lessonTitleOrFallback, postOp } from "@/lib/lessons";
 import { DiagnosticsModal, DiagnosticsReceipt } from "@/lib/diagnostics-modal";
@@ -183,6 +183,13 @@ export default function LessonScreen() {
   const [addFeedback, setAddFeedback] = useState<{ tone: "ok" | "warn"; message: string } | null>(
     null,
   );
+  // True for the WHOLE add, spelling check included. The ref blocks a second tap at once — state
+  // only lands on the next render, and a double tap fits inside the spelling request. The state
+  // disables the button so the learner can see it.
+  const addingRef = useRef(false);
+  const [adding, setAdding] = useState(false);
+  // Set while the last add stored a spelling fix: what was typed, and the item that holds the fix.
+  const [spellingUndo, setSpellingUndo] = useState<{ typed: string; itemId: string } | null>(null);
   /**
    * What a failed write left behind: the optimistic state it wanted and the op that would produce
    * it. The ARGUMENTS rather than a closure over `writeItems`, because they are exactly what a
@@ -301,8 +308,11 @@ export default function LessonScreen() {
         key: s.text,
         label: s.text,
         badge: s.level,
-        // Up to three glosses come back; two is what fits at phone width.
-        detail: s.ru.slice(0, 2).join(", "),
+        // Up to three glosses come back; two is what fits at phone width. A typo-tolerant row says
+        // so, since its word does not start with what was typed.
+        detail: [s.fuzzy ? "Did you mean?" : "", s.ru.slice(0, 2).join(", ")]
+          .filter(Boolean)
+          .join(" · "),
         marked: activeKeys.has(clientDedupeKey(s.text)),
       }));
     },
@@ -324,9 +334,20 @@ export default function LessonScreen() {
    * several, but when the learner adds one word at a time an empty response reads as a dead button.
    */
   async function addWordToLesson() {
-    if (!items) return;
-    const text = draft.trim();
-    if (!text) {
+    if (!items || addingRef.current) return;
+    addingRef.current = true;
+    setAdding(true);
+    try {
+      await addTypedWord(items);
+    } finally {
+      addingRef.current = false;
+      setAdding(false);
+    }
+  }
+
+  async function addTypedWord(items: LessonItem[]) {
+    const typed = draft.trim();
+    if (!typed) {
       setAddFeedback({ tone: "warn", message: "Type a word first." });
       return;
     }
@@ -334,6 +355,12 @@ export default function LessonScreen() {
       setAddFeedback({ tone: "warn", message: `This lesson is full (${MAX_ITEMS} items).` });
       return;
     }
+    setSpellingUndo(null);
+    // A misspelled single word is fixed BEFORE the op exists, because the op carries the text
+    // (docs/2026-12-05-add-word-typo-correction.md §3.2). Null when there is nothing to fix and when
+    // offline: the word is then added as typed, never blocked.
+    const fix = await fetchCorrection(accessToken, typed);
+    const text = fix?.text ?? typed;
     const op = buildAddItemsOp(lessonId, [text], active, newId);
     if (!op) {
       setAddFeedback({ tone: "warn", message: `“${text}” is already in this lesson.` });
@@ -366,7 +393,51 @@ export default function LessonScreen() {
     // become owned: a word added to a lesson is a `words` row the learner now has. Dropping the
     // cache costs a ~7 KB refetch on the next word and cannot be subtly wrong.
     clearSuggestionCache();
-    setAddFeedback({ tone: "ok", message: `Added “${op.items[0]?.text ?? text}”.` });
+    const added = op.items[0];
+    if (fix && added) {
+      setSpellingUndo({ typed, itemId: added.id });
+      setAddFeedback({ tone: "ok", message: `Added “${added.text}” — you typed “${typed}”.` });
+      return;
+    }
+    setAddFeedback({ tone: "ok", message: `Added “${added?.text ?? text}”.` });
+  }
+
+  /**
+   * "Keep my spelling": swap the fixed word for exactly what was typed, as ONE write — remove the
+   * fixed item and add the typed one — so the list never shows both or neither. The lesson op path
+   * does not correct, so the typed text is stored as it is.
+   */
+  async function keepSpelling() {
+    if (!items || !spellingUndo) return;
+    const { typed, itemId } = spellingUndo;
+    const op = buildAddItemsOp(
+      lessonId,
+      [typed],
+      active.filter((i) => i.id !== itemId),
+      newId,
+    );
+    if (!op) return;
+    const at = new Date().toISOString();
+    const next: LessonItem[] = [
+      ...items.map((i) => (i.id === itemId ? { ...i, removed_at: at } : i)),
+      ...op.items.map((it) => ({
+        id: it.id,
+        wordId: null,
+        text: it.text,
+        translationRu: null,
+        position: it.position,
+        created_at: at,
+        removed_at: null,
+      })),
+    ];
+    setSpellingUndo(null);
+    const landed = await writeItems(next, async () => {
+      await postOp(accessToken, { kind: "removeItem", lessonId, itemId });
+      await postOp(accessToken, op);
+    });
+    if (!landed) return;
+    clearSuggestionCache();
+    setAddFeedback({ tone: "ok", message: `Kept your spelling: “${typed}”.` });
   }
 
   async function removeItem(item: LessonItem) {
@@ -744,8 +815,8 @@ export default function LessonScreen() {
             style={{ flex: 1 }}
           />
           <Button
-            label={itemsBusy ? "Adding…" : "Add"}
-            disabled={atCap || itemsBusy}
+            label={itemsBusy || adding ? "Adding…" : "Add"}
+            disabled={atCap || itemsBusy || adding}
             onPress={() => void addWordToLesson()}
           />
         </View>
@@ -765,6 +836,17 @@ export default function LessonScreen() {
             {atCap ? `This lesson is full (${MAX_ITEMS} items).` : `${active.length}/${MAX_ITEMS} items`}
           </Muted>
         )}
+        {spellingUndo ? (
+          <View style={{ alignItems: "flex-start" }}>
+            <Button
+              variant="inline"
+              label={`Keep “${spellingUndo.typed}”`}
+              accessibilityLabel={`Keep your spelling, “${spellingUndo.typed}”, instead of the fix`}
+              disabled={itemsBusy}
+              onPress={() => void keepSpelling()}
+            />
+          </View>
+        ) : null}
 
         {/* The caveat that made editing its own screen (D51). It is true on the web too, which has
             simply never said it — `items_list` is baked into `dynamicVariables` at connect. */}

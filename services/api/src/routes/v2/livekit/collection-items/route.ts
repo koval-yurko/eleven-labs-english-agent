@@ -64,5 +64,6 @@ export async function POST(req: Request): Promise<Response> {
     added: result.added,
     already_present: result.alreadyPresent,
     skipped: result.skipped,
+    corrected: result.corrected,
   });
 }

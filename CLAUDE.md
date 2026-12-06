@@ -73,6 +73,8 @@ pnpm sync:agents       # reconcile ElevenLabs agents with packages/server/src/ag
 pnpm level:items       # assign CEFR levels to unlevelled words
 pnpm enrich:words      # fill words.details (RU translations, forms, examples)
 pnpm lexicon:load      # load the lexicon; pnpm level:lexicon levels it
+pnpm fix:spelling      # one-off: fix misspelled words in the collection; :plan lists them
+pnpm check:spelling    # assert-based check of the spelling rule; --live asks the database
 pnpm report <id>       # one debug report as Markdown; --list, --since 7d, --json
 ```
 

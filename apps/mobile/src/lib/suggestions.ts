@@ -1,8 +1,12 @@
 import {
+  FUZZY_MIN_LENGTH,
   SUGGEST_BUCKET_LIMIT,
   SUGGEST_BUCKET_PREFIX,
   SUGGEST_LIMIT,
   SUGGEST_MIN_PREFIX,
+  correctPath,
+  fuzzySuggestPath,
+  isCorrectResponse,
   isSuggestResponse,
   suggestPath,
   type WordSuggestion,
@@ -69,10 +73,44 @@ export function clearSuggestionCache(): void {
   buckets.clear();
 }
 
+/**
+ * Prefix suggestions, and when there are none, typo-tolerant ones ("Did you mean", `fuzzy: true`).
+ *
+ * The fuzzy call is one request per debounced query and only after the prefix search came back
+ * empty, so it cannot bury an exact match. It is best-effort: a failure shows the empty state, as
+ * a word outside the dictionary would. docs/2026-12-05-add-word-typo-correction.md §3.3.
+ */
 export async function fetchSuggestions(
   getToken: TokenSource,
   prefix: string,
   limit: number = SUGGEST_LIMIT,
+): Promise<WordSuggestion[]> {
+  const exact = await fetchPrefixSuggestions(getToken, prefix, limit);
+  if (exact.length > 0 || lexiconPrefixFold(prefix).length < FUZZY_MIN_LENGTH) return exact;
+  return request(getToken, fuzzySuggestPath(prefix, limit)).catch(() => []);
+}
+
+/**
+ * The spelling fix for one word, or null — for the lesson screen, whose add goes through the
+ * outbox and so must know the final text before the op exists. Null on any failure (offline
+ * included): a word is then added as typed, never blocked.
+ */
+export async function fetchCorrection(
+  getToken: TokenSource,
+  text: string,
+): Promise<WordSuggestion | null> {
+  try {
+    const body = await apiFetch<unknown>(correctPath(text), getToken);
+    return isCorrectResponse(body) ? body.correction : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPrefixSuggestions(
+  getToken: TokenSource,
+  prefix: string,
+  limit: number,
 ): Promise<WordSuggestion[]> {
   const folded = lexiconPrefixFold(prefix);
   // The floor is checked here, in the route and in the RPC. This one is the only one that saves a
@@ -93,7 +131,7 @@ export async function fetchSuggestions(
   let bucket = buckets.get(head);
 
   if (bucket === undefined) {
-    bucket = await request(getToken, head, SUGGEST_BUCKET_LIMIT);
+    bucket = await request(getToken, suggestPath(head, SUGGEST_BUCKET_LIMIT));
     if (buckets.size >= MAX_BUCKETS) {
       // Oldest first — Map preserves insertion order, and a learner works forward through words
       // rather than returning to old ones.
@@ -115,7 +153,7 @@ export async function fetchSuggestions(
   if (folded === head || (PROVABLY_FOLDED.test(folded) && bucket.length < SUGGEST_BUCKET_LIMIT)) {
     return [];
   }
-  return request(getToken, prefix, limit);
+  return request(getToken, suggestPath(prefix, limit));
 }
 
 /**
@@ -126,12 +164,8 @@ export async function fetchSuggestions(
  * local fold becomes a second implementation of an identity `CLAUDE.md` reserves to Postgres. The
  * fold above narrows a list; it never decides what a word IS.
  */
-async function request(
-  getToken: TokenSource,
-  prefix: string,
-  limit: number,
-): Promise<WordSuggestion[]> {
-  const body = await apiFetch<unknown>(suggestPath(prefix, limit), getToken);
+async function request(getToken: TokenSource, path: string): Promise<WordSuggestion[]> {
+  const body = await apiFetch<unknown>(path, getToken);
   if (!isSuggestResponse(body)) throw new Error("Malformed suggestions response.");
   return body.suggestions;
 }
