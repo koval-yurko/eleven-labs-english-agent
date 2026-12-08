@@ -48,6 +48,7 @@ import { createLlmFor, resolveLlmProfile } from "@tutor/llm/llm-profiles";
 import { createSttFor, resolveSttProfile } from "./stt-profiles.ts";
 import { QwenTTS } from "./qwen-tts.ts";
 import { createTtsFor, resolveTtsProfile } from "./tts-profiles.ts";
+import { TtsBTTS } from "./tts-b.ts";
 import { sessionVoice } from "./overrides.ts";
 import { VoiceboxTTS } from "./voicebox-tts.ts";
 import { lessonCompleteTool } from "./lesson-complete-tool.ts";
@@ -299,6 +300,8 @@ export default defineAgent({
     }
     // Load the Voicebox model now: a cold one takes ~35 s, which the first reply would otherwise pay.
     if (voiceTts instanceof VoiceboxTTS) voiceTts.warm();
+    // Start TTS-B now, at the same time as the LLM: each container takes minutes to start (report §11).
+    if (voiceTts instanceof TtsBTTS) void voiceTts.wake();
     const session = new voice.AgentSession({
       // A Voicebox STT loads its model in `prewarm()`, which the session calls when the agent starts.
       stt: createSttFor(voiceChoice.stt.profile, voiceChoice.stt.options),
@@ -413,7 +416,7 @@ export default defineAgent({
     );
 
     /**
-     * An LLM that scales to 0 (our own endpoints) can take minutes to start, and a lesson on
+     * An LLM or TTS that scales to 0 (our own endpoints) can take minutes to start, and a lesson on
      * several of them wakes them at the same time (docs/2026-12-02-livekit-own-llm-stt-tts-endpoints.md
      * §11). `tutor.ready` waits for all of them, because the phone sends its kickoff the moment it sees
      * ready and a cold model would fail that first reply. Meanwhile `tutor.warmup` tells the phone how
@@ -422,6 +425,7 @@ export default defineAgent({
      */
     const wakers = [wakerOf(tutorLlm)].filter((w): w is Waker => w !== undefined);
     const sleepers = wakers.map((w) => ({ name: w.opts.name, wake: () => w.wake(), limitMs: w.limitMs }));
+    if (voiceTts instanceof TtsBTTS) sleepers.push({ name: "tts-b", wake: () => voiceTts.wake(), limitMs: voiceTts.wakeLimitMs });
     if (sleepers.length > 0) {
       const wakeLimitMs = Math.max(...sleepers.map((s) => s.limitMs));
       const t0 = Date.now();

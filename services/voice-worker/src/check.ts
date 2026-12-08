@@ -24,7 +24,7 @@ import { VoiceboxTTS } from "./voicebox-tts.ts";
 import { VoiceboxSTT } from "./voicebox-stt.ts";
 import { createSttFor, missingSttSecrets, resolveSttProfile, STT_PROFILES } from "./stt-profiles.ts";
 import { AudioFrame } from "@livekit/rtc-node";
-import { stt } from "@livekit/agents";
+import { APIStatusError, stt } from "@livekit/agents";
 import { MAX_PIECE_CHARS, MIN_PIECE_CHARS, breakAfter, segment } from "./speech-segments.ts";
 import {
   createTtsFor,
@@ -33,8 +33,10 @@ import {
   VOICEBOX_VOICES,
   missingSecrets,
   resolveTtsProfile,
+  TTS_B_URL,
   TTS_PROFILES,
 } from "./tts-profiles.ts";
+import { TtsBTTS } from "./tts-b.ts";
 import { sessionVoice } from "./overrides.ts";
 import { OpenAiCompatLLM } from "@tutor/llm/openai-compat-llm";
 import { LLM_PROFILES, resolveLlmProfile } from "@tutor/llm/llm-profiles";
@@ -592,6 +594,8 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
     eq("tts: a known profile is not a fallback", [resolveTtsProfile("qwen").id, resolveTtsProfile("qwen").fellBack], ["qwen", false]);
     eq("tts: voicebox needs no secret (a local worker reaches the local app)", missingSecrets(TTS_PROFILES.voicebox!), []);
     for (const name of ["DEEPGRAM_API_KEY", "DASHSCOPE_API_KEY", "QWEN_WORKSPACE_ID"]) delete process.env[name];
+    delete process.env.TTS_B_API_KEY;
+    eq("tts: tts-b-men-1 needs TTS_B_API_KEY", missingSecrets(TTS_PROFILES["tts-b-men-1"]!), ["TTS_B_API_KEY"]);
     eq("tts: qwen without keys names both", missingSecrets(TTS_PROFILES.qwen!), ["DASHSCOPE_API_KEY", "QWEN_WORKSPACE_ID"]);
     let message = "";
     try {
@@ -604,6 +608,7 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
       DEEPGRAM_API_KEY: "offline",
       DASHSCOPE_API_KEY: "offline",
       QWEN_WORKSPACE_ID: "ws-offline",
+      TTS_B_API_KEY: "offline",
     });
     for (const id of Object.keys(TTS_PROFILES)) ok(`tts: ${id} builds on its keys`, Boolean(createTtsFor(id)));
     ok("tts: voicebox streams text in over /tts/ws", createTtsFor("voicebox").capabilities.streaming);
@@ -630,6 +635,13 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
     eq("tts: Voicebox reads voice and model, ignores a key it does not know", splitOptions(TTS_PROFILES["voicebox-local"]!.accepts, { voice: "x", model: "0.6B", region: "eu" }), { accepted: { voice: "x", model: "0.6B" }, ignored: ["region"] });
     eq("tts: an option of the wrong type falls back to the profile's own", (createTtsFor("voicebox-local-woman-2", { voice: 3 }) as VoiceboxTTS).opts.profileId, VOICEBOX_WOMAN_2_PROFILE_ID);
     eq("tts: an unknown voice name keeps the profile's own voice", (createTtsFor("voicebox-local-woman-2", { voice: "nobody" }) as VoiceboxTTS).opts.profileId, VOICEBOX_WOMAN_2_PROFILE_ID);
+    const ttsB = createTtsFor("tts-b-men-1") as TtsBTTS;
+    eq("tts: tts-b-men-1 is TTS-B on the gateway, one request per sentence", [ttsB.opts.baseUrl, ttsB.capabilities.streaming], [TTS_B_URL, false]);
+    // A 24 kHz mono 16-bit WAV of 5–10 s: "RIFF" header, 44 bytes of header, 48,000 bytes per second.
+    const clip = Buffer.from(ttsB.opts.refAudio.slice("data:audio/wav;base64,".length), "base64");
+    const clipS = (clip.length - 44) / 48_000;
+    ok("tts: tts-b-men-1 sends its reference clip as a WAV data URL of 5–10 s", clip.subarray(0, 4).toString() === "RIFF" && clipS >= 5 && clipS <= 10);
+    ok("tts: the reference clip is read once", (createTtsFor("tts-b-men-1") as TtsBTTS).opts.refAudio === ttsB.opts.refAudio);
     eq("tts: the voice the version declares by default is the profile's own", VOICEBOX_VOICES["woman-2"]!.profileId, VOICEBOX_WOMAN_2_PROFILE_ID);
   } finally {
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
@@ -783,6 +795,107 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
   eq("voicebox: a 404 plays nothing", await drain(missing), []);
   ok("voicebox: a 404 fails with the server's reason, not retried", /HTTP 404.*Profile not found/.test(missing.error?.message ?? ""));
   await vb.close();
+  server.close();
+}
+
+// TTS-B against a fake gateway: `wake()` asks `/health` until it stops answering 429, then makes one short
+// synthesis (the first after /health 200 took 28.7 s), once however often it is called. A sentence is one
+// POST /v1/audio/speech whose raw PCM body becomes frames, the last marked final. At most 2 requests are
+// open at once, and a sentence aborted while it waits never reaches the gateway.
+{
+  type Held = { body: Record<string, unknown>; key: string | undefined; res: ServerResponse };
+  const requests: Held[] = [];
+  let healthCalls = 0;
+  let arrived: (() => void) | null = null;
+  const pcm = (seconds: number) => Buffer.alloc(Math.round(seconds * 24000) * 2, 1);
+  const server = createServer((req, res) => {
+    if (req.method === "GET") {
+      if (req.url !== "/modal/health") {
+        res.writeHead(404).end();
+        return;
+      }
+      healthCalls += 1;
+      if (healthCalls === 1) res.writeHead(429, { "retry-after": "0" }).end();
+      else res.writeHead(200, { "content-type": "application/json" }).end('{"status":"ok"}');
+      return;
+    }
+    let raw = "";
+    req.on("data", (c: Buffer) => (raw += c.toString()));
+    req.on("end", () => {
+      const held = { body: JSON.parse(raw) as Record<string, unknown>, key: req.headers["x-api-key"] as string | undefined, res };
+      requests.push(held);
+      if (held.body.ref_text === "broken") res.writeHead(500).end("engine error");
+      else if (held.body.input === "Hello.") res.writeHead(200, { "content-type": "audio/pcm" }).end(pcm(0.4));
+      else if (held.body.input === "bad request") res.writeHead(400, { "content-type": "application/json" }).end('{"error":{"message":"ref_audio missing"}}');
+      else arrived?.();
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const root = `http://127.0.0.1:${(server.address() as { port: number }).port}/modal`;
+  const nextRequest = () => new Promise<void>((r) => (arrived = r));
+  const answer = (held: Held, seconds: number) => {
+    held.res.writeHead(200, { "content-type": "audio/pcm" });
+    // Odd split points: a sample may straddle two chunks.
+    const body = pcm(seconds);
+    held.res.write(body.subarray(0, 1001));
+    held.res.end(body.subarray(1001));
+  };
+  const drain = async (stream: tts.ChunkedStream) => {
+    const frames: { samples: number; final: boolean }[] = [];
+    for await (const audio of stream) frames.push({ samples: audio.frame.samplesPerChannel, final: audio.final });
+    return frames;
+  };
+
+  const ttsB = new TtsBTTS({ baseUrl: `${root}/`, apiKey: "gw-key", refAudio: "data:audio/wav;base64,UklGRg==", refText: "Hello there.", language: "English" });
+  ttsB.on("error", () => undefined); // a failed stream also emits on the TTS; with no listener that would throw
+  eq("tts-b: wake() waits out the 429, then makes one warm-up synthesis", await ttsB.wake(), true);
+  eq("tts-b: the wake-up asked /health until it answered 200", healthCalls, 2);
+  eq("tts-b: the warm-up is one short real synthesis", requests.map((r) => r.body.input), ["Hello."]);
+  eq("tts-b: a second wake() shares the first (no extra /health, no extra synthesis)", [await ttsB.wake(), healthCalls, requests.length], [true, 2, 1]);
+  requests.length = 0;
+
+  const gone = new AbortController();
+  let r1 = nextRequest();
+  const first = drain(ttsB.synthesize("First sentence. "));
+  await r1;
+  r1 = nextRequest();
+  const second = drain(ttsB.synthesize("Second sentence. "));
+  await r1;
+  const third = drain(ttsB.synthesize("Third sentence. ", undefined, gone.signal));
+  await new Promise((r) => setTimeout(r, 50));
+  eq("tts-b: only 2 requests are open at once", requests.length, 2);
+  gone.abort();
+  eq("tts-b: a sentence aborted in line yields nothing", await third, []);
+  answer(requests[0]!, 0.5);
+  const firstFrames = await first;
+  const { body, key } = requests[0]!;
+  eq(
+    "tts-b: the request streams raw PCM of the sentence in the cloned voice",
+    [key, body.model, body.input, body.language, body.ref_audio, body.ref_text, body.response_format, body.stream, body.stream_format],
+    ["gw-key", "Qwen/Qwen3-TTS-12Hz-1.7B-Base", "First sentence. ", "English", "data:audio/wav;base64,UklGRg==", "Hello there.", "pcm", true, "audio"],
+  );
+  eq("tts-b: every sample of the PCM body is played", firstFrames.reduce((n, f) => n + f.samples, 0), 12000);
+  eq("tts-b: only the last frame is final", firstFrames.map((f) => f.final).lastIndexOf(false), firstFrames.length - 2);
+  ok("tts-b: the last frame is final", firstFrames.at(-1)?.final === true);
+  answer(requests[1]!, 0.1);
+  await second;
+  await new Promise((r) => setTimeout(r, 50));
+  eq("tts-b: the aborted sentence never reached the gateway", requests.length, 2);
+
+  const refused = ttsB.synthesize("bad request");
+  eq("tts-b: a 400 plays nothing", await drain(refused), []);
+  ok("tts-b: a 400 fails with the gateway's reason, not retried", /HTTP 400.*ref_audio missing/.test(refused.error?.message ?? "") && refused.error instanceof APIStatusError && !refused.error.retryable);
+  await ttsB.close();
+
+  // A wake-up the gateway refuses (bad key, wrong URL) resolves false at once and sends no synthesis.
+  const sent = requests.length;
+  const refusedWake = new TtsBTTS({ baseUrl: `${root}/nowhere`, apiKey: "k", refAudio: "x", refText: "x", language: "English" });
+  eq("tts-b: a refused wake-up resolves false", await refusedWake.wake(), false);
+  eq("tts-b: a refused wake-up sends no synthesis", requests.length, sent);
+  eq("tts-b: the default wake-up limit is 10 min", refusedWake.wakeLimitMs, 600_000);
+  // A warm-up synthesis that fails means the voice cannot speak: wake() says so, and the worker ends the lesson.
+  const brokenVoice = new TtsBTTS({ baseUrl: root, apiKey: "k", refAudio: "x", refText: "broken", language: "English" });
+  eq("tts-b: a failed warm-up synthesis makes wake() false", await brokenVoice.wake(), false);
   server.close();
 }
 
@@ -1192,7 +1305,11 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
   let healthCalls = 0;
   const server = createServer((req, res) => {
     seen.push({ path: req.url ?? "", apiKey: req.headers["x-api-key"] as string | undefined, auth: req.headers.authorization });
-    if (req.url === "/modal/health") {
+    if (req.method === "GET") {
+      if (req.url !== "/modal/health") {
+        res.writeHead(404).end();
+        return;
+      }
       healthCalls += 1;
       if (healthCalls === 1) res.writeHead(429, { "retry-after": "0" }).end("starting");
       else if (healthCalls === 2) res.writeHead(503, { "retry-after": "0" }).end("loading");

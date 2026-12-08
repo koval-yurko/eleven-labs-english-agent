@@ -60,6 +60,7 @@ Fill the new `.env` using the existing project/vendor credentials:
 | `DEEPGRAM_API_KEY` | Speech recognition and synthesis (Aura-2) |
 | `DASHSCOPE_API_KEY`, `QWEN_WORKSPACE_ID` | Only `words-4.1` / `words-4.2` (Alibaba Qwen-Audio TTS Plus) |
 | `VOICEBOX_TTS_URL`, `VOICEBOX_STT_URL`, `VOICEBOX_API_KEY` | The Cloud worker through the tunnel: `VOICEBOX_TTS_URL` for the TTS profile `voicebox` (`words-4.3`), `VOICEBOX_STT_URL` for the STT profiles `voicebox-remote-<model>`; the key goes to both. `words-4.4` and `words-4.5` ignore all three and use the workers on `127.0.0.1` (`VOICEBOX_LOCAL_TTS_URL`, `VOICEBOX_LOCAL_STT_URL`) |
+| `TTS_B_API_KEY` | Only `words-4.7` (TTS profile `tts-b-men-1`, TTS-B Qwen3-TTS on our gateway, sent as `x-api-key`) |
 | `LIVEKIT_AGENT_NAME` | Unset = `tutor`. Only the worker on the Voicebox Mac sets `tutor-local`; set it in the shell, not in `.env` |
 | `ELEVENLABS_API_KEY` | Only `stt:check`; the worker no longer speaks with ElevenLabs |
 | `LIVEKIT_GRANT_SECRET` | Must match the backend's value exactly |
