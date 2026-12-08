@@ -487,6 +487,21 @@ The cloned voice is clear: STT-A transcribed 12.6 s of its output word for word.
 4. Nice to have: a WebSocket that takes text as it streams (like Voicebox `/tts/ws`). That removes
    the sentence-by-sentence start cost.
 
+### 9.1 The plugin (2026-12-09)
+
+Built as described above: `services/voice-worker/src/tts-b.ts` (`TtsBTTS`), TTS profile `tts-b-men-1`,
+prompt version `words-4.7` (the chunked Claude lesson of `words-4.2`, Deepgram STT, Cloud worker).
+
+- The voice "Men 1" is the first 8.2 s of the English sample of the Voicebox profile "Men 1"
+  (`services/voice-worker/voices/men-1.wav`, 384 KB, 24 kHz). The worker reads it once per process.
+- At most 2 requests at once (`Gate`). A sentence the learner talks over while it waits is never sent.
+- `wake()` uses the same wake-up as `OpenAiCompatLLM`, now a shared helper (`packages/llm/src/wake.ts`),
+  then one synthesis of "Hello.". The worker wakes the LLM and the TTS at the same time and holds
+  `tutor.ready` until both are ready (§11). A failed warm-up ends the lesson with a sentence.
+- Since 2026-12-08 the spec also has a WebSocket, `/v1/audio/speech/stream`, that takes text in parts
+  (item 4 above). The plugin does not use it yet: after a cold start, Modal closed the socket during the
+  first compile in 3 of 4 tests.
+
 ## 10. Fit check: STT-A Qwen3-ASR + speakers (2026-12-05)
 
 Source: `api/stt-a-qwen3-asr-diar.json`. Tested live with `SST_A_API_KEY` (the name in `.env` has this

@@ -22,6 +22,7 @@ import words43 from "./words-4.3";
 import words44 from "./words-4.4";
 import words45 from "./words-4.5";
 import words46 from "./words-4.6";
+import words47 from "./words-4.7";
 
 export type { PromptVersion } from "./types";
 
@@ -96,7 +97,8 @@ export const DEFAULT_SILENCE_END_CALL_TIMEOUT_SECONDS = -1;
  * `/stt/ws` on the same Mac (docs/2026-10-30-livekit-voicebox-plugins-node.md), and the voice
  * swapped for the Voicebox profile "Woman 2". `words-4.6` is `words-4.5` as the chunked lesson of
  * `words-4.2`, on our own LLM (Gemma 4 12B, LLM profile `custom-gemma-4-12b`) instead of Claude
- * (docs/2026-12-02-livekit-own-llm-stt-tts-endpoints.md).
+ * (docs/2026-12-02-livekit-own-llm-stt-tts-endpoints.md). `words-4.7` is `words-4.2` with the TTS swapped
+ * for our own TTS-B Qwen3-TTS (TTS profile `tts-b-men-1`), on the Cloud worker.
  * Two retired candidates are worth knowing about when reading old debug reports: `words-4.2` first
  * named a Gemini Flash TTS (reports 407fcad4 and 1aecfbcf, died within a minute: 10 requests/min and
  * 100/day cannot carry a lesson), and `words-4.3` was the chunked lesson before it took the name
@@ -122,6 +124,7 @@ export const PROMPT_VERSIONS: PromptVersion[] = [
   words44,
   words45,
   words46,
+  words47,
 ];
 
 /**

@@ -11,6 +11,7 @@
 import type { tts } from "@livekit/agents";
 import * as deepgram from "@livekit/agents-plugin-deepgram";
 import { QwenTTS } from "./qwen-tts.ts";
+import { TtsBTTS, wavDataUrl } from "./tts-b.ts";
 import { DEFAULT_PARAGRAPH_PAUSE_MS, DEFAULT_SENTENCE_PAUSE_MS, VoiceboxTTS, type VoiceboxTransport } from "./voicebox-tts.ts";
 import { splitOptions, stringOption, type ProfileOptions } from "./profile-options.ts";
 
@@ -101,6 +102,17 @@ function voiceboxProfile(
   };
 }
 
+/** TTS-B Qwen3-TTS behind our gateway (Modal); reachable from the Mac and from LiveKit Cloud. */
+export const TTS_B_URL = "https://tts-b-qwen3-tts-727725416031.europe-west1.gateway.dev/modal";
+/**
+ * "Men 1" for TTS-B: the first 8.2 s of the English sample of the Voicebox profile "Men 1", and its
+ * exact words. A file in the worker because TTS-B has no voice ids: every request sends it.
+ */
+const TTS_B_MEN_1 = {
+  clip: new URL("../voices/men-1.wav", import.meta.url).pathname,
+  text: "Hello, and welcome to your English lesson. I will be your teacher today. We are going to learn ten new words about travel.",
+};
+
 export const TTS_PROFILES: Record<string, TtsProfile> = {
   deepgram: {
     label: "Deepgram Aura-2",
@@ -138,6 +150,20 @@ export const TTS_PROFILES: Record<string, TtsProfile> = {
     local: true,
     voice: { name: "Woman 2", profileId: VOICEBOX_WOMAN_2_PROFILE_ID },
   }),
+  // `words-4.7`: TTS-B with the voice "Men 1", one request per sentence.
+  "tts-b-men-1": {
+    label: "TTS-B Qwen3-TTS (our gateway), \"Men 1\"",
+    secrets: ["TTS_B_API_KEY"],
+    accepts: [],
+    create: () =>
+      new TtsBTTS({
+        baseUrl: TTS_B_URL,
+        apiKey: process.env.TTS_B_API_KEY ?? "",
+        refAudio: wavDataUrl(TTS_B_MEN_1.clip),
+        refText: TTS_B_MEN_1.text,
+        language: "English",
+      }),
+  },
 };
 
 export function missingSecrets(profile: TtsProfile): string[] {
