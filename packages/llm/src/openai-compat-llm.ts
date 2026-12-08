@@ -20,6 +20,7 @@ import {
   type ToolContextLike,
 } from "@livekit/agents";
 import type { ClaudeLLMOptions } from "./claude-llm.ts";
+import { WAKE_LIMIT_MS, wakeUp } from "./wake.ts";
 
 export interface OpenAiCompatLLMOptions extends Pick<ClaudeLLMOptions, "maxTokens" | "onCompletion"> {
   /** The API root, e.g. `http://gpu-box:8000/v1`; `/chat/completions` is appended. */
@@ -46,30 +47,9 @@ export interface OpenAiCompatLLMOptions extends Pick<ClaudeLLMOptions, "maxToken
   toolCalling?: boolean;
 }
 
-/** How long the wake-up keeps asking a starting endpoint before it gives up. */
-const WAKE_LIMIT_MS = 10 * 60_000;
-/**
- * The longest one wake-up `GET` may stay open. A starting gateway can hold the request open for
- * minutes instead of answering 429, so without this the limit above would not stop the wait.
- */
-const WAKE_REQUEST_TIMEOUT_MS = 60_000;
-
 function authHeaders({ apiKey, apiKeyHeader }: OpenAiCompatLLMOptions): Record<string, string> {
   if (!apiKey) return {};
   return apiKeyHeader ? { [apiKeyHeader]: apiKey } : { authorization: `Bearer ${apiKey}` };
-}
-
-/** Resolves after `ms`, or at once when `signal` aborts. */
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener("abort", done, { once: true });
-  });
 }
 
 interface ToolCallDelta {
@@ -127,48 +107,14 @@ export class OpenAiCompatLLM extends llm.LLM {
     await this.wake(signal);
   }
 
-  /**
-   * `GET wakeUrl` until it stops answering 429/503 (or a network error or a request with no answer);
-   * logs how long it took. Each request and each wait stops at the limit, so the limit is a hard cap.
-   */
-  async #wakeLoop(wakeUrl: string, signal: AbortSignal): Promise<boolean> {
-    const t0 = Date.now();
-    const limitMs = this.wakeLimitMs ?? WAKE_LIMIT_MS;
-    const leftMs = () => limitMs - (Date.now() - t0);
-    const log = (message: string) => console.log(`[openai-compat ${this.#opts.model}] ${message}`);
-    while (!signal.aborted) {
-      if (leftMs() <= 0) {
-        log(`still starting after ${Date.now() - t0}ms, wake-up gives up`);
-        return false;
-      }
-      const timeoutMs = Math.min(WAKE_REQUEST_TIMEOUT_MS, leftMs());
-      let waitS: number;
-      try {
-        const res = await fetch(wakeUrl, {
-          headers: authHeaders(this.#opts),
-          signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
-        });
-        await res.body?.cancel();
-        if (res.status !== 429 && res.status !== 503) {
-          log(`wake-up HTTP ${res.status} after ${Date.now() - t0}ms`);
-          return res.ok;
-        }
-        const header = res.headers.get("retry-after");
-        waitS = header !== null && Number.isFinite(Number(header)) ? Number(header) : 30;
-        log(`starting (${res.status}), asking again in ${waitS}s`);
-      } catch (e) {
-        if (signal.aborted) break;
-        if (e instanceof Error && e.name === "TimeoutError") {
-          waitS = 0;
-          log(`wake-up request had no answer in ${timeoutMs}ms, asking again`);
-        } else {
-          waitS = 5;
-          log(`wake-up request failed (${e instanceof Error ? e.message : String(e)}), asking again in ${waitS}s`);
-        }
-      }
-      await sleep(Math.min(waitS * 1000, Math.max(0, leftMs())), signal);
-    }
-    return false;
+  #wakeLoop(wakeUrl: string, signal: AbortSignal): Promise<boolean> {
+    return wakeUp({
+      url: wakeUrl,
+      headers: authHeaders(this.#opts),
+      limitMs: this.wakeLimitMs ?? WAKE_LIMIT_MS,
+      signal,
+      log: (message) => console.log(`[openai-compat ${this.#opts.model}] ${message}`),
+    });
   }
 
   chat({

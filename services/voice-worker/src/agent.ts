@@ -48,6 +48,7 @@ import { createLlmFor, resolveLlmProfile } from "@tutor/llm/llm-profiles";
 import { createSttFor, resolveSttProfile } from "./stt-profiles.ts";
 import { QwenTTS } from "./qwen-tts.ts";
 import { createTtsFor, resolveTtsProfile } from "./tts-profiles.ts";
+import { TtsBTTS } from "./tts-b.ts";
 import { sessionVoice } from "./overrides.ts";
 import { VoiceboxTTS } from "./voicebox-tts.ts";
 import { lessonCompleteTool } from "./lesson-complete-tool.ts";
@@ -299,6 +300,8 @@ export default defineAgent({
     }
     // Load the Voicebox model now: a cold one takes ~35 s, which the first reply would otherwise pay.
     if (voiceTts instanceof VoiceboxTTS) voiceTts.warm();
+    // Start TTS-B now, at the same time as the LLM: each container takes minutes to start (report §11).
+    if (voiceTts instanceof TtsBTTS) void voiceTts.wake();
     const session = new voice.AgentSession({
       // A Voicebox STT loads its model in `prewarm()`, which the session calls when the agent starts.
       stt: createSttFor(voiceChoice.stt.profile, voiceChoice.stt.options),
@@ -413,14 +416,19 @@ export default defineAgent({
     );
 
     /**
-     * An LLM that scales to 0 (our own endpoints) can take minutes to start. `tutor.ready` waits for
-     * it, because the phone sends its kickoff the moment it sees ready and a cold model would fail
+     * An LLM or TTS that scales to 0 (our own endpoints) can take minutes to start. `tutor.ready` waits for
+     * them (both at once), because the phone sends its kickoff the moment it sees ready and a cold model would fail
      * that first reply. Meanwhile `tutor.warmup` tells the phone how long it has waited: each refresh
      * restarts the phone's ready timer and updates its progress line. A model that never starts ends
      * the lesson with a sentence instead of leaving the phone connecting.
      */
-    const wakeLimitMs = tutorLlm instanceof OpenAiCompatLLM ? tutorLlm.wakeLimitMs : undefined;
-    if (tutorLlm instanceof OpenAiCompatLLM && wakeLimitMs !== undefined) {
+    const sleepers: { wake(): Promise<boolean>; wakeLimitMs: number }[] = [];
+    if (tutorLlm instanceof OpenAiCompatLLM && tutorLlm.wakeLimitMs !== undefined) {
+      sleepers.push({ wake: () => tutorLlm.wake(), wakeLimitMs: tutorLlm.wakeLimitMs });
+    }
+    if (voiceTts instanceof TtsBTTS) sleepers.push(voiceTts);
+    if (sleepers.length > 0) {
+      const wakeLimitMs = Math.max(...sleepers.map((s) => s.wakeLimitMs));
       const t0 = Date.now();
       let shown = false;
       const publish = (phase: "starting" | "ready") => {
@@ -432,7 +440,7 @@ export default defineAgent({
       };
       const first = setTimeout(() => void publish("starting"), WARMUP_SHOW_AFTER_MS);
       const ticker = setInterval(() => void publish("starting"), WARMUP_TICK_MS);
-      const awake = await tutorLlm.wake().finally(() => {
+      const awake = await Promise.all(sleepers.map((s) => s.wake())).then((all) => all.every(Boolean)).finally(() => {
         clearTimeout(first);
         clearInterval(ticker);
       });
