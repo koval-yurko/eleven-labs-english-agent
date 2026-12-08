@@ -1,6 +1,6 @@
 /**
  * Loads `services/voice-worker/.env` into `process.env`, if it exists. Import this FIRST from every
- * entrypoint (`agent.ts`, `smoke.ts`, `stt-language-check.ts`), before anything that reads a key.
+ * entrypoint (`agent.ts`, `stt-language-check.ts`), before anything that reads a key.
  *
  * The worker is a separate deployable (research doc §10.1): it never reads `services/api/.env`, and
  * on LiveKit Cloud its secrets arrive through `lk agent update-secrets` instead of a file. So a

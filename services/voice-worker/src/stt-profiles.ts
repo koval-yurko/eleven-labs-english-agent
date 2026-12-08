@@ -10,6 +10,8 @@ import type { stt } from "@livekit/agents";
 import { createStt } from "./pipeline.ts";
 import { VOICEBOX_STT_DEFAULTS, VoiceboxSTT } from "./voicebox-stt.ts";
 import { splitOptions, type ProfileOptions } from "./profile-options.ts";
+import { InteractionsSTT } from "./interactions-stt.ts";
+import { ListenSTT } from "./listen-stt.ts";
 
 export interface SttProfile {
   label: string;
@@ -65,6 +67,15 @@ const VOICEBOX_STT_MODELS: readonly [id: string, model: string, name: string][] 
   ["whisper-base", "whisper-base", "Whisper base"],
 ];
 
+/**
+ * Our own STT endpoints behind the custom-models-inference gateways (Modal). Both scale to 0: the
+ * worker waits for the wake-up before `tutor.ready` (`agent.ts`). They need no Mac, so the LiveKit
+ * Cloud worker serves them. Auto-detect language: learners answer in Russian too.
+ * docs/2026-12-02-livekit-own-llm-stt-tts-endpoints.md §10, §12.
+ */
+export const STT_A_URL = "https://stt-a-qwen3-asr-diar-9ab8x8pr.ew.gateway.dev/modal";
+export const STT_B_URL = "https://stt-b-whisper-turbo-fastapi-727725416031.europe-west1.gateway.dev/modal";
+
 export const STT_PROFILES: Record<string, SttProfile> = {
   deepgram: {
     label: "Deepgram Flux",
@@ -74,6 +85,21 @@ export const STT_PROFILES: Record<string, SttProfile> = {
   },
   ...Object.fromEntries(VOICEBOX_STT_MODELS.map(([id, model, name]) => [`voicebox-${id}`, voiceboxStt(model, name)])),
   ...Object.fromEntries(VOICEBOX_STT_MODELS.map(([id, model, name]) => [`voicebox-remote-${id}`, voiceboxStt(model, name, true)])),
+  // STT-A: batch only, each turn is one request after the session VAD hears its end (+0.7–2.4 s).
+  // The key's name has this spelling (SST) in every .env.
+  "custom-qwen3-asr-1.7b": {
+    label: "STT-A Qwen3-ASR 1.7B (our gateway, batch)",
+    secrets: ["SST_A_API_KEY"],
+    accepts: [],
+    create: () => new InteractionsSTT({ baseUrl: STT_A_URL, apiKey: env("SST_A_API_KEY")!, model: "qwen3-asr-1.7b" }),
+  },
+  // STT-B: streaming over /v1/listen, partials about every 1 s.
+  "custom-whisper-large-v3-turbo": {
+    label: "STT-B Whisper large-v3 turbo (our gateway, streaming)",
+    secrets: ["STT_B_API_KEY"],
+    accepts: [],
+    create: () => new ListenSTT({ baseUrl: STT_B_URL, apiKey: env("STT_B_API_KEY")!, model: "whisper-large-v3-turbo" }),
+  },
 };
 
 export function missingSttSecrets(profile: SttProfile): string[] {

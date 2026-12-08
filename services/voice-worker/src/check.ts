@@ -44,6 +44,10 @@ import { lessonCompleteTool } from "./lesson-complete-tool.ts";
 import { llm as lkllm } from "@livekit/agents";
 import { z } from "zod";
 import { splitOptions } from "./profile-options.ts";
+import { InteractionsSTT, STT_A_KEEP_ALIVE_MS } from "./interactions-stt.ts";
+import { ListenSTT, resultEvents } from "./listen-stt.ts";
+import { STT_A_URL, STT_B_URL } from "./stt-profiles.ts";
+import { Waker, wakerOf } from "@tutor/llm/wake";
 
 const failures: string[] = [];
 let checked = 0;
@@ -1367,6 +1371,174 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
   const gemma = LLM_PROFILES["custom-gemma-4-12b"];
   eq("llm: the Gemma profile needs only its key", gemma?.secrets, ["GEMMA_API_KEY"]);
   ok("llm: custom-gemma-4-12b resolves to its profile", resolveLlmProfile("custom-gemma-4-12b").profile === gemma);
+}
+
+// STT-A (Qwen3-ASR, /v1beta/interactions) against a fake gateway: the wake-up repeats on 429 and then
+// makes one warm-up transcription; a turn goes out as one base64 16 kHz mono WAV with a verbatim
+// config, no diarization and no timestamps; a 429 mid-lesson is retried, not dropped; any other status fails.
+{
+  const seen: { path: string; apiKey?: string; body?: Record<string, unknown> }[] = [];
+  let healthCalls = 0;
+  let interactionCalls = 0;
+  let status = 200;
+  const server = createServer((req, res) => {
+    const entry: (typeof seen)[number] = { path: req.url ?? "", apiKey: req.headers["x-api-key"] as string | undefined };
+    seen.push(entry);
+    if (req.url === "/modal/health") {
+      healthCalls += 1;
+      res.writeHead(healthCalls === 1 ? 429 : 200, { "retry-after": "0" }).end();
+      return;
+    }
+    let raw = "";
+    req.on("data", (c: Buffer) => (raw += c.toString()));
+    req.on("end", () => {
+      entry.body = JSON.parse(raw) as Record<string, unknown>;
+      interactionCalls += 1;
+      if (status !== 200) {
+        const s = status;
+        status = 200; // one refusal, then the container is up
+        res.writeHead(s, { "retry-after": "0" }).end(JSON.stringify({ error: { code: s } }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: `int-${interactionCalls}`, status: "completed", language: "en", output_text: " Good morning. " }));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const root = `http://127.0.0.1:${(server.address() as { port: number }).port}/modal/`;
+  const sttA = new InteractionsSTT({ baseUrl: root, apiKey: "stt-a-key", model: "qwen3-asr-1.7b" });
+  ok("stt-a: batch only, no interim text", !sttA.capabilities.streaming && !sttA.capabilities.interimResults);
+  eq("stt-a: the wake-up resolves true", await sttA.waker.wake(), true);
+  eq("stt-a: the wake-up repeats /health on 429, then makes one warm-up transcription", [healthCalls, interactionCalls], [2, 1]);
+  eq("stt-a: the session's prewarm shares that wake-up", (sttA.prewarm(), await sttA.waker.wake(), [healthCalls, interactionCalls]), [2, 1]);
+  const warm = seen.find((s) => s.path === "/modal/v1beta/interactions")!;
+  const warmWav = Buffer.from(((warm.body?.input as { data: string }[])[0]!).data, "base64");
+  eq("stt-a: the warm-up is 0.5 s of 16 kHz audio", warmWav.length, 44 + 16000);
+
+  status = 429;
+  const before = seen.length;
+  const frame48 = new AudioFrame(new Int16Array(48000).fill(500), 48000, 1, 48000);
+  const result = await sttA.recognize([frame48]);
+  const tries = seen.slice(before).filter((s) => s.path === "/modal/v1beta/interactions");
+  eq("stt-a: a 429 mid-lesson is retried, the turn is not dropped", [tries.length, result.type, result.alternatives?.[0]?.text], [2, stt.SpeechEventType.FINAL_TRANSCRIPT, "Good morning."]);
+  eq("stt-a: the final carries the language, the request id and the audio length", [result.alternatives?.[0]?.language, result.requestId, result.alternatives?.[0]?.endTime], ["en", `int-${interactionCalls}`, 1]);
+  const body = tries[1]!.body!;
+  eq("stt-a: one inline file, verbatim, no language (auto-detect), no diarization or timestamps", [(body.input as { type: string }[]).map((i) => i.type), body.generation_config], [["file"], { transcription_config: { mode: "verbatim" } }]);
+  const wav = Buffer.from(((body.input as { data: string }[])[0]!).data, "base64");
+  eq("stt-a: the turn is a RIFF/WAVE PCM header", [wav.toString("ascii", 0, 4), wav.toString("ascii", 8, 12), wav.readUInt16LE(20)], ["RIFF", "WAVE", 1]);
+  eq("stt-a: mono, 16 kHz, 16-bit", [wav.readUInt16LE(22), wav.readUInt32LE(24), wav.readUInt16LE(34)], [1, 16000, 16]);
+  ok(`stt-a: 1 s at 48 kHz goes out as about 1 s of 16 kHz PCM16 (${wav.readUInt32LE(40)} bytes)`, Math.abs(wav.readUInt32LE(40) - 32000) <= 400);
+  ok("stt-a: every call carries x-api-key", seen.every((s) => s.apiKey === "stt-a-key"));
+  eq("stt-a: a pinned language goes in language_codes", new InteractionsSTT({ baseUrl: root, apiKey: "k", model: "m", language: "en" }).requestBody(Buffer.alloc(0)).generation_config, { transcription_config: { mode: "verbatim", language_codes: ["en"] } });
+
+  status = 400;
+  let refused = "";
+  await sttA.recognize([frame48]).catch((e: unknown) => (refused = e instanceof Error ? e.message : String(e)));
+  ok("stt-a: a 400 fails at once with the status", refused.includes("HTTP 400"));
+  server.close();
+
+  // The keep-alive pings /health while the lesson is open and stops with it.
+  const pings: number[] = [];
+  const pinged = createServer((_req, res) => (pings.push(Date.now()), res.writeHead(200).end()));
+  await new Promise<void>((r) => pinged.listen(0, "127.0.0.1", r));
+  const waker = new Waker({ url: `http://127.0.0.1:${(pinged.address() as { port: number }).port}/health`, headers: {}, name: "check", keepAliveMs: 40 });
+  const lesson = new AbortController();
+  waker.keepAlive(lesson.signal);
+  await new Promise((r) => setTimeout(r, 150));
+  lesson.abort();
+  const atEnd = pings.length;
+  await new Promise((r) => setTimeout(r, 100));
+  ok(`keep-alive: /health every 40 ms while the lesson is open (${atEnd} pings)`, atEnd >= 2);
+  eq("keep-alive: no ping after the lesson ends", pings.length, atEnd);
+  pinged.close();
+  eq("wake: STT-A keeps its container up, every 4 min", STT_A_KEEP_ALIVE_MS, 240_000);
+}
+
+// STT-B (Whisper turbo, WS /v1/listen) against a fake gateway: a 429 upgrade connects again; audio goes
+// out only after Status ready, as 16 kHz PCM16; partials and finals map to speech events; a flush is
+// Finalize, the end of input CloseStream; a Reconnect opens a new socket and the stream goes on.
+{
+  const server = new WebSocketServer({ port: 0, verifyClient: (_info, cb) => (upgrades += 1) === 1 ? cb(false, 429, "starting", { "retry-after": "0" }) : cb(true) });
+  let upgrades = 0;
+  await new Promise((r) => server.once("listening", r));
+  const port = (server.address() as { port: number }).port;
+  const sockets: { url: string; apiKey?: string; bytes: number; texts: string[] }[] = [];
+  server.on("connection", (ws, req) => {
+    const s = { url: req.url ?? "", apiKey: req.headers["x-api-key"] as string | undefined, bytes: 0, texts: [] as string[] };
+    sockets.push(s);
+    const send = (payload: object) => ws.send(JSON.stringify(payload));
+    const results = (text: string, isFinal: boolean) =>
+      send({ type: "Results", is_final: isFinal, start: 0.2, duration: 0.6, channel: { alternatives: [{ transcript: text, language: "en", confidence: 1 }] } });
+    send({ type: "Status", state: "ready" });
+    ws.on("message", (data, isBinary) => {
+      if (isBinary) {
+        s.bytes += (data as Buffer).byteLength;
+        if (sockets.length === 1 && s.bytes === (data as Buffer).byteLength) results("hel", false);
+        return;
+      }
+      const m = JSON.parse(data.toString()) as { type: string };
+      s.texts.push(m.type);
+      if (m.type === "Finalize") {
+        results("hello", true);
+        send({ type: "Reconnect" });
+      } else if (m.type === "CloseStream") {
+        send({ type: "Metadata", request_id: "r1" });
+        ws.close(1000);
+      }
+    });
+  });
+  const sttB = new ListenSTT({ baseUrl: `http://127.0.0.1:${port}/modal`, apiKey: "stt-b-key", model: "whisper-large-v3-turbo" });
+  ok("stt-b: streaming with interim text", sttB.capabilities.streaming && sttB.capabilities.interimResults);
+  const frame = (rate: number, ms: number) => new AudioFrame(new Int16Array((rate * ms) / 1000).fill(100), rate, 1, (rate * ms) / 1000);
+  const stream = sttB.stream();
+  const events: stt.SpeechEvent[] = [];
+  const drain = (async () => {
+    for await (const event of stream) events.push(event);
+  })();
+  const until = async (cond: () => boolean) => {
+    for (let i = 0; i < 100 && !cond(); i += 1) await new Promise((r) => setTimeout(r, 20));
+  };
+  // 20 ms before the socket is ready (the first upgrade gets 429): it must be held, not dropped.
+  stream.pushFrame(frame(16000, 20));
+  await until(() => sockets.length === 1);
+  for (let i = 0; i < 5; i += 1) stream.pushFrame(frame(48000, 20));
+  await until(() => events.length >= 2);
+  stream.flush();
+  await until(() => sockets.length === 2);
+  stream.pushFrame(frame(16000, 20));
+  await new Promise((r) => setTimeout(r, 50));
+  stream.endInput();
+  await Promise.race([drain, new Promise((r) => setTimeout(r, 3000))]);
+  stream.close();
+  const S = stt.SpeechEventType;
+  eq("stt-b: a 429 upgrade connects again, a Reconnect opens a new socket", [upgrades, sockets.length], [3, 2]);
+  eq("stt-b: the query asks for auto-detect, interim, 16 kHz linear16 mono", new URL(sockets[0]!.url, "ws://x").searchParams.toString(), "language=multi&interim_results=true&encoding=linear16&sample_rate=16000&channels=1");
+  ok("stt-b: the path keeps the platform", sockets[0]!.url.startsWith("/modal/v1/listen?"));
+  ok("stt-b: every socket carries x-api-key", sockets.every((s) => s.apiKey === "stt-b-key"));
+  ok(`stt-b: 20 ms held while connecting + 100 ms at 48 kHz go out as about 120 ms of 16 kHz PCM16 (${sockets[0]!.bytes} bytes)`, sockets[0]!.bytes > 2640 && sockets[0]!.bytes <= 3840);
+  eq("stt-b: the events map in order", events.map((e) => e.type), [S.START_OF_SPEECH, S.INTERIM_TRANSCRIPT, S.FINAL_TRANSCRIPT, S.END_OF_SPEECH]);
+  eq("stt-b: the final carries the text and language", [events[2]?.alternatives?.[0]?.text, events[2]?.alternatives?.[0]?.language], ["hello", "en"]);
+  eq("stt-b: a flush is Finalize; the end of input goes to the new socket as CloseStream", [sockets[0]!.texts, sockets[1]!.texts], [["Finalize"], ["CloseStream"]]);
+  ok("stt-b: audio after the reconnect reaches the new socket", sockets[1]!.bytes > 0);
+  eq("stt-b: an empty partial yields nothing", resultEvents({ type: "Results", is_final: false, channel: { alternatives: [{ transcript: " " }] } }, 0, "", false).events, []);
+  server.close();
+}
+
+// The STT profiles of our own endpoints: each needs its key and names its gateway.
+{
+  const saved = { ...process.env };
+  delete process.env.SST_A_API_KEY;
+  delete process.env.STT_B_API_KEY;
+  eq("stt: STT-A needs SST_A_API_KEY (this spelling), STT-B needs STT_B_API_KEY", [missingSttSecrets(STT_PROFILES["custom-qwen3-asr-1.7b"]!), missingSttSecrets(STT_PROFILES["custom-whisper-large-v3-turbo"]!)], [["SST_A_API_KEY"], ["STT_B_API_KEY"]]);
+  Object.assign(process.env, { SST_A_API_KEY: "a", STT_B_API_KEY: "b" });
+  const a = createSttFor("custom-qwen3-asr-1.7b") as InteractionsSTT;
+  const b = createSttFor("custom-whisper-large-v3-turbo") as ListenSTT;
+  eq("stt: STT-A profile → the STT-A gateway, auto-detect", [a instanceof InteractionsSTT, a.opts.baseUrl, a.opts.apiKey, a.opts.language], [true, STT_A_URL, "a", undefined]);
+  eq("stt: STT-B profile → the STT-B gateway, auto-detect", [b instanceof ListenSTT, b.opts.baseUrl, b.opts.apiKey, b.opts.language], [true, STT_B_URL, "b", undefined]);
+  ok("stt: both wake on /health of their gateway", a.waker.opts.url === `${STT_A_URL}/health` && b.waker.opts.url === `${STT_B_URL}/health`);
+  eq("stt: only STT-A asks for a keep-alive (an open STT-B socket keeps its GPU busy)", [a.waker.opts.keepAliveMs, b.waker.opts.keepAliveMs], [240_000, undefined]);
+  ok("wake: wakerOf finds the STT's and the LLM's waker, and none on Deepgram", wakerOf(a) === a.waker && wakerOf(new OpenAiCompatLLM({ baseUrl: "http://x/v1", model: "m", wakeUrl: "http://x/health" })) !== undefined && wakerOf({}) === undefined);
+  for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+  Object.assign(process.env, saved);
 }
 
 // lesson_complete in both orders, against a fake run context. Default: text first, the tool waits
