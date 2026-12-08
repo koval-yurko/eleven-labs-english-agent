@@ -20,7 +20,7 @@ import {
   type ToolContextLike,
 } from "@livekit/agents";
 import type { ClaudeLLMOptions } from "./claude-llm.ts";
-import { WAKE_LIMIT_MS, wakeUp } from "./wake.ts";
+import { Waker } from "./wake.ts";
 
 export interface OpenAiCompatLLMOptions extends Pick<ClaudeLLMOptions, "maxTokens" | "onCompletion"> {
   /** The API root, e.g. `http://gpu-box:8000/v1`; `/chat/completions` is appended. */
@@ -70,6 +70,9 @@ export class OpenAiCompatLLM extends llm.LLM {
   constructor(opts: OpenAiCompatLLMOptions) {
     super();
     this.#opts = { ...opts, baseUrl: opts.baseUrl.replace(/\/+$/, "") };
+    this.waker = opts.wakeUrl
+      ? new Waker({ url: opts.wakeUrl, headers: authHeaders(opts), limitMs: opts.wakeLimitMs, name: `openai-compat ${opts.model}` })
+      : undefined;
   }
 
   label(): string {
@@ -84,37 +87,21 @@ export class OpenAiCompatLLM extends llm.LLM {
     return "openai-compat";
   }
 
-  /** The wake-up in flight, shared by `prewarm` and `wake()`, so the endpoint gets one at a time. */
-  #wakeup: Promise<boolean> | undefined;
+  /** The wake-up (`wakeUrl`), shared by the session's `prewarm` and the worker's wait for `tutor.ready`. */
+  readonly waker: Waker | undefined;
 
   /** How long `wake()` may take before it gives up; `undefined` when there is nothing to wake. */
   get wakeLimitMs(): number | undefined {
-    return this.#opts.wakeUrl ? (this.#opts.wakeLimitMs ?? WAKE_LIMIT_MS) : undefined;
+    return this.waker?.limitMs;
   }
 
-  /**
-   * Resolves `true` once `GET wakeUrl` answers 2xx, `false` if it gives up (time limit, another
-   * status, abort). Started by the session's `prewarm`; the worker awaits the same promise before it
-   * tells the phone the tutor is ready (`agent.ts`).
-   */
+  /** Resolves `true` once `GET wakeUrl` answers 2xx, `false` if it gives up; `true` at once without a `wakeUrl`. */
   wake(signal?: AbortSignal): Promise<boolean> {
-    if (!this.#opts.wakeUrl) return Promise.resolve(true);
-    this.#wakeup ??= this.#wakeLoop(this.#opts.wakeUrl, signal ?? new AbortController().signal);
-    return this.#wakeup;
+    return this.waker ? this.waker.wake(signal) : Promise.resolve(true);
   }
 
   protected override async _prewarmImpl(signal: AbortSignal): Promise<void> {
     await this.wake(signal);
-  }
-
-  #wakeLoop(wakeUrl: string, signal: AbortSignal): Promise<boolean> {
-    return wakeUp({
-      url: wakeUrl,
-      headers: authHeaders(this.#opts),
-      limitMs: this.wakeLimitMs ?? WAKE_LIMIT_MS,
-      signal,
-      log: (message) => console.log(`[openai-compat ${this.#opts.model}] ${message}`),
-    });
   }
 
   chat({

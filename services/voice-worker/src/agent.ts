@@ -39,7 +39,7 @@ import {
   type LiveKitDispatchMetadata,
   type TurnRecord,
 } from "@tutor/shared/tutor/livekit-wire";
-import { OpenAiCompatLLM } from "@tutor/llm/openai-compat-llm";
+import { Waker, wakerOf } from "@tutor/llm/wake";
 
 import type { AutoContinue } from "./auto-continue.ts";
 import { wireAutoContinue } from "./auto-continue-wiring.ts";
@@ -302,9 +302,10 @@ export default defineAgent({
     if (voiceTts instanceof VoiceboxTTS) voiceTts.warm();
     // Start TTS-B now, at the same time as the LLM: each container takes minutes to start (report §11).
     if (voiceTts instanceof TtsBTTS) void voiceTts.wake();
+    const voiceStt = createSttFor(voiceChoice.stt.profile, voiceChoice.stt.options);
     const session = new voice.AgentSession({
       // A Voicebox STT loads its model in `prewarm()`, which the session calls when the agent starts.
-      stt: createSttFor(voiceChoice.stt.profile, voiceChoice.stt.options),
+      stt: voiceStt,
       tts: voiceTts,
       turnHandling: turnHandlingFor(metadata.turnPlan),
     });
@@ -416,19 +417,18 @@ export default defineAgent({
     );
 
     /**
-     * An LLM or TTS that scales to 0 (our own endpoints) can take minutes to start. `tutor.ready` waits for
-     * them (both at once), because the phone sends its kickoff the moment it sees ready and a cold model would fail
-     * that first reply. Meanwhile `tutor.warmup` tells the phone how long it has waited: each refresh
-     * restarts the phone's ready timer and updates its progress line. A model that never starts ends
-     * the lesson with a sentence instead of leaving the phone connecting.
+     * An LLM, STT or TTS that scales to 0 (our own endpoints) can take minutes to start, and a lesson on
+     * several of them wakes them at the same time (docs/2026-12-02-livekit-own-llm-stt-tts-endpoints.md
+     * §11). `tutor.ready` waits for all of them, because the phone sends its kickoff the moment it sees
+     * ready and a cold model would fail that first reply. Meanwhile `tutor.warmup` tells the phone how
+     * long it has waited: each refresh restarts the phone's ready timer and updates its progress line.
+     * A model that never starts ends the lesson with a sentence instead of leaving the phone connecting.
      */
-    const sleepers: { wake(): Promise<boolean>; wakeLimitMs: number }[] = [];
-    if (tutorLlm instanceof OpenAiCompatLLM && tutorLlm.wakeLimitMs !== undefined) {
-      sleepers.push({ wake: () => tutorLlm.wake(), wakeLimitMs: tutorLlm.wakeLimitMs });
-    }
-    if (voiceTts instanceof TtsBTTS) sleepers.push(voiceTts);
+    const wakers = [wakerOf(tutorLlm), wakerOf(voiceStt)].filter((w): w is Waker => w !== undefined);
+    const sleepers = wakers.map((w) => ({ name: w.opts.name, wake: () => w.wake(), limitMs: w.limitMs }));
+    if (voiceTts instanceof TtsBTTS) sleepers.push({ name: "tts-b", wake: () => voiceTts.wake(), limitMs: voiceTts.wakeLimitMs });
     if (sleepers.length > 0) {
-      const wakeLimitMs = Math.max(...sleepers.map((s) => s.wakeLimitMs));
+      const wakeLimitMs = Math.max(...sleepers.map((s) => s.limitMs));
       const t0 = Date.now();
       let shown = false;
       const publish = (phase: "starting" | "ready") => {
@@ -440,16 +440,20 @@ export default defineAgent({
       };
       const first = setTimeout(() => void publish("starting"), WARMUP_SHOW_AFTER_MS);
       const ticker = setInterval(() => void publish("starting"), WARMUP_TICK_MS);
-      const awake = await Promise.all(sleepers.map((s) => s.wake())).then((all) => all.every(Boolean)).finally(() => {
+      const awake = await Promise.all(sleepers.map((s) => s.wake())).finally(() => {
         clearTimeout(first);
         clearInterval(ticker);
       });
-      console.log(`[worker] model ${awake ? "awake" : "did not start"} after ${Date.now() - t0}ms`);
+      console.log(`[worker] models ${awake.every(Boolean) ? "awake" : "did not start"} after ${Date.now() - t0}ms (${sleepers.map((s, i) => `${s.name}: ${awake[i]}`).join(", ")})`);
       if (shown) await publish("ready");
-      if (!awake) {
+      if (!awake.every(Boolean)) {
         await failLesson(MODEL_DID_NOT_START_MESSAGE);
         return;
       }
+      // An endpoint that asks for it is kept up while the lesson is open (it scales to 0 after ~5 min idle).
+      const keepAlive = new AbortController();
+      for (const w of wakers) w.keepAlive(keepAlive.signal);
+      ctx.addShutdownCallback(async () => keepAlive.abort());
     }
 
     /**

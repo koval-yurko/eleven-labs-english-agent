@@ -151,6 +151,11 @@ Native tooling. Verify with `pnpm config get node-linker` → must print `hoiste
   rules live in `packages/shared/src/offline/ops.ts` and the storage contract in `offline/mirror.ts`;
   today the only full implementation is Dexie (`apps/tutor-web/src/lib/sync/`) — mobile shares the types
   and keeps its own `expo-sqlite` session journal. Reactivity stays per-platform on purpose.
+- **Do not commit smoke tests or other temporary test files.** A script that calls a live service
+  once to try a change (a smoke test, a probe, a test WAV, a dump of a response) lives outside the
+  repository — in `/tmp` or a gitignored `.local/` directory — and is deleted after the test. Record
+  what it showed (numbers, transcripts) in the dated research doc instead. What stays in the repo is a
+  repeatable offline check, such as `pnpm --filter voice-worker check` against a fake server.
 - **Research documents live in `docs/` as date-stamped Markdown** (e.g. `docs/2026-06-26-topic.md`)
   so the research history stays traceable.
 

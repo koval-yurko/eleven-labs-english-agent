@@ -61,6 +61,7 @@ Fill the new `.env` using the existing project/vendor credentials:
 | `DASHSCOPE_API_KEY`, `QWEN_WORKSPACE_ID` | Only `words-4.1` / `words-4.2` (Alibaba Qwen-Audio TTS Plus) |
 | `VOICEBOX_TTS_URL`, `VOICEBOX_STT_URL`, `VOICEBOX_API_KEY` | The Cloud worker through the tunnel: `VOICEBOX_TTS_URL` for the TTS profile `voicebox` (`words-4.3`), `VOICEBOX_STT_URL` for the STT profiles `voicebox-remote-<model>`; the key goes to both. `words-4.4` and `words-4.5` ignore all three and use the workers on `127.0.0.1` (`VOICEBOX_LOCAL_TTS_URL`, `VOICEBOX_LOCAL_STT_URL`) |
 | `TTS_B_API_KEY` | Only `words-4.7` (TTS profile `tts-b-men-1`, TTS-B Qwen3-TTS on our gateway, sent as `x-api-key`) |
+| `STT_B_API_KEY`, `SST_A_API_KEY` | Only our own STT endpoints (`words-4.7`): STT-B Whisper turbo (`custom-whisper-large-v3-turbo`) and STT-A Qwen3-ASR (`custom-qwen3-asr-1.7b`, the name has this spelling) |
 | `LIVEKIT_AGENT_NAME` | Unset = `tutor`. Only the worker on the Voicebox Mac sets `tutor-local`; set it in the shell, not in `.env` |
 | `ELEVENLABS_API_KEY` | Only `stt:check`; the worker no longer speaks with ElevenLabs |
 | `LIVEKIT_GRANT_SECRET` | Must match the backend's value exactly |
@@ -108,15 +109,21 @@ Each model also has a tunnel profile, `voicebox-remote-<model>` (for example `vo
 for the Cloud worker: `VOICEBOX_STT_URL` and `VOICEBOX_API_KEY`. No version names one yet.
 
 The model must be downloaded in Voicebox. It speaks with the Voicebox voice "Woman 2"
-(TTS profile `voicebox-local-woman-2`, a fixed voice that `VOICEBOX_PROFILE_ID` does not change). Only the Mac worker serves it: the STT profiles never use the tunnel. Check the app's STT before a lesson:
-
-```sh
-say -o /tmp/s.wav --data-format=LEI16@16000 "Hello, this is a test."
-pnpm --filter voice-worker stt:voicebox /tmp/s.wav                                  # voicebox-qwen-asr-0.6b
-pnpm --filter voice-worker stt:voicebox /tmp/s.wav --profile voicebox-whisper-turbo  # any STT profile above
-```
+(TTS profile `voicebox-local-woman-2`, a fixed voice that `VOICEBOX_PROFILE_ID` does not change). Only the Mac worker serves it: the STT profiles never use the tunnel.
 
 Research: `docs/2026-10-30-livekit-voicebox-plugins-node.md`.
+
+Our own STT endpoints run behind the custom-models-inference gateways, so the Cloud worker serves them
+(`words-4.7`; the learner picks one in the version's options):
+
+| `stt` | Endpoint | Plugin |
+|---|---|---|
+| `custom-whisper-large-v3-turbo` | STT-B Whisper large-v3 turbo, streaming `WS /v1/listen` | `src/listen-stt.ts` |
+| `custom-qwen3-asr-1.7b` | STT-A Qwen3-ASR 1.7B, batch `POST /v1beta/interactions` (each turn after the VAD hears its end) | `src/interactions-stt.ts` |
+
+Both scale to 0: the worker holds `tutor.ready` until `/health` answers (STT-A also makes one warm-up
+transcription) and shows `tutor.warmup` meanwhile; STT-A gets a `/health` every 4 min while a lesson is
+open.
 
 On that Mac it runs as a LaunchAgent (`win.kovalchuk.voice-worker`), managed by
 [`scripts/local-worker.sh`](scripts/local-worker.sh), never from a Git checkout:
@@ -155,7 +162,7 @@ pnpm --filter @tutor/shared lint
 pnpm check:shared
 ```
 
-These are offline checks. `smoke`, `stt:check`, `stt:voicebox`, `replay` and cloud audio simulations call real
+These are offline checks. `stt:check`, `replay` and cloud audio simulations call real
 services and consume usage. Replay needs real learner clips; see the
 [completion checklist](../../docs/2026-09-25-livekit-completion-checklist.md).
 

@@ -1,0 +1,318 @@
+/**
+ * STT-B (Whisper large-v3-turbo behind our gateway) as a streaming LiveKit `stt.STT` over
+ * `WS /v1/listen`, a Deepgram-style protocol. The API:
+ * https://storage.googleapis.com/custom-models-inference-ui/api/stt-b-whisper-turbo-fastapi.json.
+ *
+ * Why not `@livekit/agents-plugin-deepgram` with a `baseUrl`: it reads `metadata.request_id` from every
+ * `Results`, which STT-B does not send, so its stream fails on the first transcript.
+ *
+ * The protocol: the key as `x-api-key` on the upgrade; `{"type":"Status","state":"ready"}` once the
+ * models are loaded; then binary 16 kHz mono PCM16 in, `Results` out — a partial (`is_final: false`)
+ * about every 1 s, then the final that replaces it, after a pause (the server endpoints on its own,
+ * so the Node "no flush at end of speech" problem does not apply) or after 12 s of speech. A framework
+ * flush goes out as `Finalize`; the end of input as `CloseStream`. They map to START_OF_SPEECH,
+ * INTERIM_TRANSCRIPT, FINAL_TRANSCRIPT and END_OF_SPEECH (after each final, as Voicebox STT does per segment).
+ *
+ * The connection: a cold container holds the upgrade (up to 280 s, then HTTP 429), and close 1013
+ * means the models still load; both connect again, until the wake-up limit. The gateway closes every
+ * socket at 3600 s, after a `Reconnect` message: the stream then opens a new one and goes on. Audio
+ * that arrives while a socket connects is held (up to 30 s) and sent first once it is ready. An open
+ * socket keeps the GPU busy, so no keep-alive.
+ *
+ * Logs `[stt-b …]` lines: timing and counts, never the learner's words.
+ */
+import { randomUUID } from "node:crypto";
+import { APIConnectionError, APIStatusError, type APIConnectOptions, type AudioBuffer, stt } from "@livekit/agents";
+import type { AudioFrame } from "@livekit/rtc-node";
+import { sleep, Waker, WAKE_LIMIT_MS } from "@tutor/llm/wake";
+import WebSocket from "ws";
+
+const SAMPLE_RATE = 16000;
+/** How long one connection attempt may wait for `Status ready` (the gateway itself gives up at 280 s). */
+const READY_TIMEOUT_MS = 300_000;
+/** The most audio held while no socket is ready (30 s of 16 kHz PCM16); older audio is dropped. */
+const MAX_PENDING_BYTES = 30 * SAMPLE_RATE * 2;
+
+export interface ListenSttOptions {
+  /** The gateway root with the platform, e.g. `https://…gateway.dev/modal`. */
+  baseUrl: string;
+  /** Sent as `x-api-key`. */
+  apiKey: string;
+  /** The model name for logs and metrics; the gateway serves one model. */
+  model: string;
+  /** A Whisper code (`en`), or absent for auto-detect (`multi`). */
+  language?: string;
+  /** How long a connection may wait for a starting container, and the wake-up limit. Default 10 min. */
+  limitMs?: number;
+}
+
+export interface ListenResults {
+  type?: string;
+  state?: string;
+  is_final?: boolean;
+  start?: number;
+  duration?: number;
+  channel?: { alternatives?: { transcript?: string; language?: string; confidence?: number }[] };
+}
+
+function parse(data: WebSocket.RawData): ListenResults {
+  try {
+    return JSON.parse(data.toString()) as ListenResults;
+  } catch {
+    return {};
+  }
+}
+
+/** Mono 16-bit PCM as the bytes the server reads. The base class already resampled to 16 kHz. */
+function pcmBytes(frame: AudioFrame): Buffer {
+  if (frame.channels === 1) return Buffer.from(frame.data.buffer, frame.data.byteOffset, frame.data.byteLength);
+  const mono = new Int16Array(frame.samplesPerChannel);
+  for (let i = 0; i < frame.samplesPerChannel; i += 1) {
+    let sum = 0;
+    for (let c = 0; c < frame.channels; c += 1) sum += frame.data[i * frame.channels + c]!;
+    mono[i] = Math.round(sum / frame.channels);
+  }
+  return Buffer.from(mono.buffer);
+}
+
+/** A connection that failed in a way a new attempt can fix: a starting container, a drop. */
+class Retry extends Error {
+  constructor(
+    message: string,
+    readonly waitS: number,
+  ) {
+    super(message);
+  }
+}
+
+export class ListenSTT extends stt.STT {
+  label = "stt-b.ListenSTT";
+  readonly opts: ListenSttOptions;
+  readonly waker: Waker;
+
+  constructor(opts: ListenSttOptions) {
+    super({ streaming: true, interimResults: true });
+    this.opts = { ...opts, baseUrl: opts.baseUrl.replace(/\/+$/, "") };
+    this.waker = new Waker({ url: `${this.opts.baseUrl}/health`, headers: { "x-api-key": opts.apiKey }, limitMs: opts.limitMs, name: `stt-b ${opts.model}` });
+  }
+
+  override get model(): string {
+    return this.opts.model;
+  }
+
+  override get provider(): string {
+    return "custom-models-inference";
+  }
+
+  override prewarm(): void {
+    void this.waker.wake();
+  }
+
+  get listenUrl(): string {
+    const url = new URL(`${this.opts.baseUrl.replace(/^http/, "ws")}/v1/listen`);
+    url.searchParams.set("language", this.opts.language ?? "multi");
+    url.searchParams.set("interim_results", "true");
+    url.searchParams.set("encoding", "linear16");
+    url.searchParams.set("sample_rate", String(SAMPLE_RATE));
+    url.searchParams.set("channels", "1");
+    return url.toString();
+  }
+
+  /** One attempt: a socket that has said `Status ready`. Throws `Retry` for what a new attempt can fix. */
+  #connectOnce(signal: AbortSignal): Promise<WebSocket> {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(this.listenUrl, { headers: { "x-api-key": this.opts.apiKey } });
+      let settled = false;
+      const fail = (error: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        ws.removeAllListeners();
+        ws.on("error", () => undefined);
+        ws.close();
+        reject(error);
+      };
+      const timer = setTimeout(() => fail(new Retry(`no Status ready in ${READY_TIMEOUT_MS}ms`, 0)), READY_TIMEOUT_MS);
+      const onAbort = () => fail(new APIConnectionError({ message: "STT-B: aborted while connecting", options: { retryable: false } }));
+      signal.addEventListener("abort", onAbort, { once: true });
+      ws.on("error", (error) => fail(new Retry(`cannot reach the gateway (${error.message})`, 2)));
+      ws.once("unexpected-response", (_req, res) => {
+        const status = res.statusCode ?? 0;
+        if (status === 429 || status === 503) {
+          const header = Number(res.headers["retry-after"]);
+          fail(new Retry(`upgrade HTTP ${status}`, Number.isFinite(header) ? header : 30));
+        } else {
+          fail(new APIStatusError({ message: `STT-B: WebSocket upgrade refused: HTTP ${status}`, options: { statusCode: status, retryable: false } }));
+        }
+      });
+      // 1013: the models still load. 4400: a bad query parameter, which a retry cannot fix.
+      ws.once("close", (code, reason) => {
+        const why = `closed before ready (${code}) ${reason.toString()}`.trim();
+        if (code === 4400) fail(new APIStatusError({ message: `STT-B: ${why}`, options: { statusCode: 400, retryable: false } }));
+        else fail(new Retry(why, code === 1013 ? 5 : 2));
+      });
+      ws.on("message", (data, isBinary) => {
+        if (isBinary) return;
+        const message = parse(data);
+        if (message.type === "Status" && message.state === "ready") {
+          settled = true;
+          clearTimeout(timer);
+          signal.removeEventListener("abort", onAbort);
+          ws.removeAllListeners();
+          // A socket error with nobody listening must not crash the worker.
+          ws.on("error", () => undefined);
+          resolve(ws);
+        }
+      });
+    });
+  }
+
+  /** A ready socket; a starting container or a drop connects again until the limit. */
+  async connect(signal: AbortSignal, log: (message: string) => void): Promise<WebSocket> {
+    const t0 = Date.now();
+    const limitMs = this.opts.limitMs ?? WAKE_LIMIT_MS;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const ws = await this.#connectOnce(signal);
+        log(`ready in ${Date.now() - t0}ms (attempt ${attempt})`);
+        return ws;
+      } catch (e) {
+        if (!(e instanceof Retry)) throw e;
+        const leftMs = limitMs - (Date.now() - t0);
+        if (leftMs <= 0) throw new APIConnectionError({ message: `STT-B: not ready after ${Date.now() - t0}ms (${e.message})`, options: { retryable: false } });
+        log(`attempt ${attempt}: ${e.message}, again in ${e.waitS}s`);
+        await sleep(Math.min(e.waitS * 1000, leftMs), signal);
+        if (signal.aborted) throw new APIConnectionError({ message: "STT-B: aborted", options: { retryable: false } });
+      }
+    }
+  }
+
+  protected async _recognize(_buffer: AudioBuffer): Promise<stt.SpeechEvent> {
+    throw new Error("STT-B: use stream(); batch goes through /v1beta/interactions, which this plugin does not call");
+  }
+
+  stream(options?: { connOptions?: APIConnectOptions }): ListenSpeechStream {
+    return new ListenSpeechStream(this, options?.connOptions);
+  }
+}
+
+/** Turns `Results` into speech events; `offset` is where this socket starts in the framework's audio clock. */
+export function resultEvents(message: ListenResults, offset: number, fallbackLanguage: string, speaking: boolean): { events: stt.SpeechEvent[]; speaking: boolean } {
+  const alt = message.channel?.alternatives?.[0];
+  const text = alt?.transcript?.trim() ?? "";
+  if (!text) return { events: [], speaking };
+  const start = (message.start ?? 0) + offset;
+  const data: stt.SpeechData = {
+    language: (alt?.language || fallbackLanguage) as stt.SpeechData["language"],
+    text,
+    startTime: start,
+    endTime: start + (message.duration ?? 0),
+    confidence: alt?.confidence ?? 1,
+  };
+  const events: stt.SpeechEvent[] = speaking ? [] : [{ type: stt.SpeechEventType.START_OF_SPEECH }];
+  if (!message.is_final) return { events: [...events, { type: stt.SpeechEventType.INTERIM_TRANSCRIPT, alternatives: [data] }], speaking: true };
+  return { events: [...events, { type: stt.SpeechEventType.FINAL_TRANSCRIPT, alternatives: [data] }, { type: stt.SpeechEventType.END_OF_SPEECH }], speaking: false };
+}
+
+export class ListenSpeechStream extends stt.SpeechStream {
+  label = "stt-b.ListenSpeechStream";
+  readonly #owner: ListenSTT;
+
+  // No parameter properties: `node` strips types natively (`lk agent console`) and rejects them.
+  constructor(owner: ListenSTT, connOptions?: APIConnectOptions) {
+    // The sample rate makes the base class resample every pushed frame to 16 kHz.
+    super(owner, SAMPLE_RATE, connOptions);
+    this.#owner = owner;
+  }
+
+  protected async run(): Promise<void> {
+    const streamId = randomUUID().slice(0, 8);
+    const log = (message: string) => console.log(`[stt-b ${streamId}] ${message}`);
+    const t0 = Date.now();
+    const fallbackLanguage = this.#owner.opts.language ?? "";
+    let ws: WebSocket | undefined;
+    let inputEnded = false;
+    let finals = 0;
+    let speaking = false;
+    const put = (event: stt.SpeechEvent) => {
+      if (!this.queue.closed) this.queue.put(event);
+    };
+
+    // Audio that arrives while no socket is ready (the first connect, a reconnect) waits here and goes
+    // out first on the next socket; without it the learner's first words are lost.
+    const pending: Buffer[] = [];
+    let pendingBytes = 0;
+    // Samples counted on the audio clock, sent or dropped: where the next socket's first sample sits.
+    let clockSamples = 0;
+    const isOpen = () => ws?.readyState === WebSocket.OPEN;
+    const sendAudio = (pcm: Buffer) => {
+      if (isOpen()) {
+        ws!.send(pcm);
+        clockSamples += pcm.length / 2;
+        return;
+      }
+      pending.push(pcm);
+      pendingBytes += pcm.length;
+      while (pendingBytes > MAX_PENDING_BYTES) {
+        const dropped = pending.shift()!;
+        pendingBytes -= dropped.length;
+        clockSamples += dropped.length / 2;
+      }
+    };
+
+    // One sender for the whole stream: it writes to whichever socket is open now.
+    const sender = (async () => {
+      for await (const input of this.input) {
+        if (input !== ListenSpeechStream.FLUSH_SENTINEL) sendAudio(pcmBytes(input));
+        else if (isOpen()) ws!.send(JSON.stringify({ type: "Finalize" }));
+      }
+      inputEnded = true;
+      if (isOpen()) ws!.send(JSON.stringify({ type: "CloseStream" }));
+    })();
+    // It ends when the input closes, which can be after `run` returns.
+    sender.catch((e: unknown) => log(`sender failed: ${e instanceof Error ? e.message : String(e)}`));
+
+    try {
+      while ((!inputEnded || pending.length > 0) && !this.abortSignal.aborted) {
+        ws = await this.#owner.connect(this.abortSignal, log);
+        // `start` in Results counts from this socket's first sample.
+        const offset = this.startTimeOffset + clockSamples / SAMPLE_RATE;
+        if (pending.length > 0) log(`sending ${(pendingBytes / 2 / SAMPLE_RATE).toFixed(1)}s of audio held while connecting`);
+        for (const pcm of pending.splice(0)) sendAudio(pcm);
+        pendingBytes = 0;
+        if (inputEnded) ws.send(JSON.stringify({ type: "CloseStream" }));
+        const socket = ws;
+        const closed = await new Promise<number>((resolve) => {
+          const onAbort = () => resolve(-1);
+          this.abortSignal.addEventListener("abort", onAbort, { once: true });
+          socket.on("message", (data, isBinary) => {
+            if (isBinary) return;
+            const message = parse(data);
+            if (message.type === "Results") {
+              const out = resultEvents(message, offset, fallbackLanguage, speaking);
+              speaking = out.speaking;
+              if (message.is_final && out.events.length > 0) finals += 1;
+              out.events.forEach(put);
+            } else if (message.type === "Reconnect") {
+              log("the gateway asks for a new connection");
+              socket.close();
+            }
+          });
+          socket.on("close", (code) => {
+            this.abortSignal.removeEventListener("abort", onAbort);
+            resolve(code);
+          });
+        });
+        if (closed !== 1000 && !inputEnded && !this.abortSignal.aborted) log(`socket closed (${closed}), connecting again`);
+        if (speaking) {
+          speaking = false;
+          put({ type: stt.SpeechEventType.END_OF_SPEECH });
+        }
+      }
+      log(`done in ${((Date.now() - t0) / 1000).toFixed(1)}s, ${finals} finals`);
+    } finally {
+      ws?.close();
+    }
+  }
+}

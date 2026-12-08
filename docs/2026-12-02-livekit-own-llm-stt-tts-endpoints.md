@@ -241,9 +241,9 @@ Requirements:
    `OpenAiCompatLLM` (§1.3 B) and `llm-profiles.ts` (§1.4). About 300 lines with the check.
 4. Add a new prompt version (`words-4.N`) that names the 3 profiles, run `pnpm sync:agents`, and
    commit the lockfile.
-5. Test each adapter alone first: `pnpm --filter voice-worker stt:voicebox` is the template for a
-   smoke script; `pnpm --filter voice-worker check` holds the adapter checks. End each smoke script
-   with `process.exit` (the resampler keeps Node alive).
+5. Test each adapter alone first: `pnpm --filter voice-worker check` holds the adapter checks. A live
+   smoke script is temporary: keep it out of the repository (`.local/` or `/tmp`) and delete it after
+   the test. End it with `process.exit` (the resampler keeps Node alive).
 
 If an endpoint already exists with a different protocol, write the adapter for it instead
 (§2.3 B/C, §3.3 B/C). The existing adapters are the templates.
@@ -560,3 +560,48 @@ The worker must wake them **at the same time** and hold `tutor.ready` until all 
 `tutor.warmup` attribute already shows the wait). Each container scales to 0 after about 5 min idle:
 a lesson the learner pauses for more than 5 min starts cold again. Ask the model side for a longer
 idle time during a lesson, or let the worker call `/health` every few minutes while a lesson is open.
+
+## 12. Worker plugins for STT-A and STT-B (2026-12-08)
+
+STT-B Whisper large-v3 turbo (`api/stt-b-whisper-turbo-fastapi.json`, same gateway rules) now has a
+**streaming route**, `WS /v1/listen`, in the Deepgram form: 16 kHz PCM16 in; `Status ready`; `Results`
+with a partial about every 1 s and a final after a pause, after `Finalize`, or after 12 s of speech;
+`KeepAlive`, `CloseStream`; a `Reconnect` before the gateway closes the socket at 3600 s.
+
+| Profile | Plugin | Shape |
+|---|---|---|
+| `custom-whisper-large-v3-turbo` (`STT_B_API_KEY`) | `ListenSTT`, `services/voice-worker/src/listen-stt.ts` | Streaming, interim text, server endpointing |
+| `custom-qwen3-asr-1.7b` (`SST_A_API_KEY`) | `InteractionsSTT`, `services/voice-worker/src/interactions-stt.ts` | Batch (§10), wrapped by `stt.StreamAdapter` |
+
+Decisions:
+
+- **Not the Deepgram plugin.** `@livekit/agents-plugin-deepgram` takes a `baseUrl`, but it reads
+  `metadata.request_id` from every `Results`, and STT-B sends no `metadata`: its stream would fail on the
+  first transcript. STT-B also marks `speech_final` only after a `Finalize`. So `ListenSTT` is our own
+  ~250-line plugin; it sends END_OF_SPEECH after each final, and the session VAD ends the turn.
+- **STT-A retries inside `_recognize`.** `stt.StreamAdapter` logs a failed `recognize` and drops the
+  learner's turn, so a 429/503 from a container that scaled to 0 mid-lesson is retried after
+  `Retry-After` until the wake-up limit (10 min).
+- **One wake-up helper for every own endpoint**, `packages/llm/src/wake.ts` (`Waker`): `GET /health` with
+  a 60 s per-request timeout and a hard limit, an optional first call after it (STT-A: one 0.5 s
+  transcription, the first after `/health` took 8.3 s), and an optional keep-alive. `agent.ts` waits for
+  the LLM's and the STT's wake-ups **at the same time** (§11) before `tutor.ready`, with one `tutor.warmup`
+  progress line.
+- **Keep-alive only for STT-A**: `/health` every 4 min while the lesson is open, so a paused lesson does
+  not find it cold. An open STT-B socket keeps its GPU busy for the whole lesson anyway.
+- **`words-4.7`** (the chunked Claude lesson, TTS-B "Men 1", Cloud worker) now also listens through
+  STT-B, so speech in and out both run on our own endpoints. Its options let the learner pick STT-A or Deepgram
+  Flux instead, on the same lesson.
+
+Live smoke (2026-12-09, from the Mac, a temporary script that fed a WAV to the STT profile, macOS `say`
+voice, 20 ms frames at real-time speed; the script is not in the repository):
+
+| Profile | Cold wake-up | "Yes." (0.5 s) | 5.6 s sentence |
+|---|---|---|---|
+| STT-B `custom-whisper-large-v3-turbo` | 43 s; socket ready ~2 s after connect | correct | word for word; partials every ~1.2 s, final ~2.1 s after the audio ends |
+| STT-A `custom-qwen3-asr-1.7b` | 208 s (three 60 s `/health` timeouts, then 200), warm-up call 9.6 s | correct, 3.0 s | word for word, 3.0 s per call |
+
+The first STT-B run lost the first 2 s of speech: audio that arrived before `Status ready` was dropped.
+`ListenSTT` now holds it (up to 30 s) and sends it first. STT-A's first call after the cold start failed once
+at the network level (`fetch failed`) and its retry succeeded.
+
