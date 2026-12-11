@@ -346,6 +346,13 @@ function lastMessage(messages: ReturnType<typeof buildAnthropicMessages>["messag
   ok("turn plans: minDelay < maxDelay in every plan", plans.every((p) => p.endpointing.minDelay < p.endpointing.maxDelay));
   ok("turn plans: values are milliseconds, not the doc's seconds", plans.every((p) => p.endpointing.minDelay >= 100));
   eq("turn plans: a lesson that names no plan is patient", turnHandlingFor(undefined), TURN_PLANS.patient);
+  const slow = turnHandlingFor("patient", 2100).interruption!;
+  eq("turn plans: a slow STT pauses the voice on the VAD alone", [slow.minWords, slow.minDuration], [0, 500]);
+  ok("turn plans: a slow STT's final lands before a paused voice resumes", (slow.falseInterruptionTimeout ?? 0) > 2100);
+  eq("turn plans: a slow STT keeps the plan's endpointing", turnHandlingFor("patient", 2100).endpointing, TURN_PLANS.patient.endpointing);
+  ok("turn plans: STT-A and STT-B are slow, Deepgram is not", [
+    STT_PROFILES["custom-qwen3-asr-1.7b"]!.finalLagMs, STT_PROFILES["custom-whisper-large-v3-turbo"]!.finalLagMs,
+  ].every((v) => v !== undefined) && STT_PROFILES.deepgram!.finalLagMs === undefined);
 }
 
 // Segmenter: streaming text becomes sentence-sized pieces, none above the cap, nothing lost.

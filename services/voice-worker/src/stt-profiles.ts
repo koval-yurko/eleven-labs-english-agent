@@ -21,6 +21,11 @@ export interface SttProfile {
   accepts: readonly string[];
   /** `options` holds only keys from `accepts`. */
   create(options?: ProfileOptions): stt.STT;
+  /**
+   * Set for an STT whose final transcript comes late (ms after the learner stops, measured). The
+   * session then pauses the tutor on the VAD and waits this long before it resumes (`turnHandlingFor`).
+   */
+  finalLagMs?: number;
 }
 
 export const DEFAULT_STT_PROFILE = "deepgram";
@@ -92,6 +97,7 @@ export const STT_PROFILES: Record<string, SttProfile> = {
     secrets: ["SST_A_API_KEY"],
     accepts: [],
     create: () => new InteractionsSTT({ baseUrl: STT_A_URL, apiKey: env("SST_A_API_KEY")!, model: "qwen3-asr-1.7b" }),
+    finalLagMs: 2400,
   },
   // STT-B: streaming over /v1/listen, partials about every 1 s.
   "custom-whisper-large-v3-turbo": {
@@ -99,6 +105,8 @@ export const STT_PROFILES: Record<string, SttProfile> = {
     secrets: ["STT_B_API_KEY"],
     accepts: [],
     create: () => new ListenSTT({ baseUrl: STT_B_URL, apiKey: env("STT_B_API_KEY")!, model: "whisper-large-v3-turbo" }),
+    // Final ~2.1 s after the audio ends (research doc §12).
+    finalLagMs: 2100,
   },
 };
 

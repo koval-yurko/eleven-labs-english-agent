@@ -307,7 +307,7 @@ export default defineAgent({
       // A Voicebox STT loads its model in `prewarm()`, which the session calls when the agent starts.
       stt: voiceStt,
       tts: voiceTts,
-      turnHandling: turnHandlingFor(metadata.turnPlan),
+      turnHandling: turnHandlingFor(metadata.turnPlan, sttProfile.profile.finalLagMs),
     });
 
     if (metadata.autoContinue) autoContinue = wireAutoContinue(session, agent);
