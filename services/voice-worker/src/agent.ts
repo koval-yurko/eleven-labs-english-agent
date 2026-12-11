@@ -406,21 +406,13 @@ export default defineAgent({
       })();
     });
 
-    await session.start({ agent, room: ctx.room });
-    console.log(
-      `[worker] lesson ${metadata.conversationId} (${metadata.version}) on ${model}, ` +
-        `stt ${sttProfile.id}${sttProfile.fellBack ? ` (unknown "${voiceChoice.stt.profile}", default used)` : ""}, ` +
-        `tts ${ttsProfile.id}${ttsProfile.fellBack ? ` (unknown "${voiceChoice.tts.profile}", default used)` : ""}, ` +
-        (voiceChoice.applied.length > 0 ? `options ${voiceChoice.applied.join(" ")}, ` : "") +
-        `turn plan ${metadata.turnPlan ?? `${DEFAULT_TURN_PLAN} (default)`}` +
-        (backend ? "" : " — no grant, writing nothing back"),
-    );
-
     /**
      * An LLM, STT or TTS that scales to 0 (our own endpoints) can take minutes to start, and a lesson on
      * several of them wakes them at the same time (docs/2026-12-02-livekit-own-llm-stt-tts-endpoints.md
-     * §11). `tutor.ready` waits for all of them, because the phone sends its kickoff the moment it sees
-     * ready and a cold model would fail that first reply. Meanwhile `tutor.warmup` tells the phone how
+     * §11). The session starts only after all of them are awake: a started session already hears the
+     * learner, and a turn on a cold TTS plays as silence while auto-continue moves the lesson on
+     * (2026-12-11: STT-B awake at 28 s, TTS-B at 248 s, the whole lesson silent). `tutor.ready` waits too,
+     * because the phone sends its kickoff the moment it sees ready. Meanwhile `tutor.warmup` tells the phone how
      * long it has waited: each refresh restarts the phone's ready timer and updates its progress line.
      * A model that never starts ends the lesson with a sentence instead of leaving the phone connecting.
      */
@@ -455,6 +447,16 @@ export default defineAgent({
       for (const w of wakers) w.keepAlive(keepAlive.signal);
       ctx.addShutdownCallback(async () => keepAlive.abort());
     }
+
+    await session.start({ agent, room: ctx.room });
+    console.log(
+      `[worker] lesson ${metadata.conversationId} (${metadata.version}) on ${model}, ` +
+        `stt ${sttProfile.id}${sttProfile.fellBack ? ` (unknown "${voiceChoice.stt.profile}", default used)` : ""}, ` +
+        `tts ${ttsProfile.id}${ttsProfile.fellBack ? ` (unknown "${voiceChoice.tts.profile}", default used)` : ""}, ` +
+        (voiceChoice.applied.length > 0 ? `options ${voiceChoice.applied.join(" ")}, ` : "") +
+        `turn plan ${metadata.turnPlan ?? `${DEFAULT_TURN_PLAN} (default)`}` +
+        (backend ? "" : " — no grant, writing nothing back"),
+    );
 
     /**
      * `tutor.ready`, and the lesson does not exist for the phone until this lands: its adapter
