@@ -36,6 +36,30 @@ export const TURN_PLANS = {
  *  that waits a beat too long costs less than one that cuts them off. */
 export const DEFAULT_TURN_PLAN: TurnPlan = "patient";
 
-export function turnHandlingFor(plan: TurnPlan | undefined): TurnHandling {
-  return TURN_PLANS[plan ?? DEFAULT_TURN_PLAN];
+/**
+ * `finalLagMs`: how long after the learner stops the STT's final transcript arrives, for an STT that
+ * is slow at it (STT-A, STT-B). LiveKit's interruption assumes a fast STT, and with a slow one:
+ * - `minWords` waits for words that come 1–2 s late, so the tutor talks over the learner. Here the
+ *   VAD alone pauses the voice; a pause is not an interruption, and a final transcript ends it.
+ * - a pause with no final within `falseInterruptionTimeout` (default 2 s) resumes the old speech,
+ *   which then plays before the reply to what the learner said. Here the timeout outlasts the lag,
+ *   so only speech with no words in it (noise) is resumed.
+ */
+export function turnHandlingFor(plan: TurnPlan | undefined, finalLagMs?: number): TurnHandling {
+  const handling = TURN_PLANS[plan ?? DEFAULT_TURN_PLAN];
+  if (finalLagMs === undefined) return handling;
+  return {
+    ...handling,
+    interruption: {
+      ...handling.interruption,
+      minWords: 0,
+      minDuration: Math.min(handling.interruption.minDuration, SLOW_STT_PAUSE_AFTER_MS),
+      falseInterruptionTimeout: finalLagMs + SLOW_STT_FINAL_MARGIN_MS,
+    },
+  };
 }
+
+/** With a slow STT, this much learner speech pauses the tutor's voice. */
+export const SLOW_STT_PAUSE_AFTER_MS = 500;
+/** Added to an STT's final lag before a paused voice may resume: the lag is a median, not a bound. */
+export const SLOW_STT_FINAL_MARGIN_MS = 1000;
