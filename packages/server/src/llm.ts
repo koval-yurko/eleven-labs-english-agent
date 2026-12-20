@@ -10,7 +10,7 @@ import type { z } from "zod";
  */
 
 // Default to the latest, most capable Claude model. Override with ANTHROPIC_MODEL.
-const DEFAULT_MODEL = "claude-opus-4-5";
+const DEFAULT_MODEL = "claude-opus-5-5";
 
 export function hasAnthropicEnv(): boolean {
   return Boolean(process.env.ANTHROPIC_API_KEY?.trim());
@@ -58,8 +58,8 @@ export function getStructuredModel<T extends z.ZodTypeAny>(
 
 /**
  * Deliberately no `temperature` / `top_p` / `top_k` override: they're removed on opus-4-8/4-7,
- * sonnet-5, and fable-5 (400), while still working on the opus-4-5 default below — so adding one
- * passes here and breaks the moment ANTHROPIC_MODEL moves. Steer with the prompt instead.
+ * sonnet-5, and fable-5 (400), so adding one breaks the moment ANTHROPIC_MODEL moves to such a
+ * model. Steer with the prompt instead.
  */
 export function getChatModel(overrides?: { maxTokens?: number }): ChatAnthropic {
   const apiKey = process.env.ANTHROPIC_API_KEY?.trim();

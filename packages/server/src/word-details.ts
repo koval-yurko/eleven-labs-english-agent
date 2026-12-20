@@ -102,8 +102,9 @@ const DetailsShape = z.object({
   examples: z.array(
     z.object({
       text: z.string(),
-      form: z.string().optional(),
-      translation_ru: z.string().optional(),
+      // nullish, not optional: the OCP route's strict JSON schema rejects an optional-only field.
+      form: z.string().nullish(),
+      translation_ru: z.string().nullish(),
     }),
   ),
 });
