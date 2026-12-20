@@ -137,7 +137,7 @@ Native tooling. Verify with `pnpm config get node-linker` → must print `hoiste
   `@tutor/server/agent-registry`. After adding, editing or deleting a version, run the sync and commit the
   lockfile. See `docs/2026-06-27-agent-prompt-version-switching.md`.
 - **LLM access goes through LangChain.** `packages/server/src/llm.ts` builds a `ChatAnthropic`
-  defaulting to `claude-opus-4-5` (override with `ANTHROPIC_MODEL`); with `LANGSMITH_API_KEY` set,
+  defaulting to `claude-opus-5-5` (override with `ANTHROPIC_MODEL`); with `LANGSMITH_API_KEY` set,
   calls auto-trace to LangSmith. With `CLAUDE_OCP_URL` + `CLAUDE_OCP_KEY` set, the word jobs and the
   eval judge use the OCP proxy (Claude over OpenAI Chat Completions) instead
   (`docs/2026-12-04-llm-eval-design-v2.md` §15).
