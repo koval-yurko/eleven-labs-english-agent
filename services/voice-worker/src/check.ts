@@ -294,6 +294,26 @@ function lastMessage(messages: ReturnType<typeof buildAnthropicMessages>["messag
   eq("ledger: the unspoken turn keeps its error, its tokens and the learner's words", [unspoken?.errors, unspoken?.outputTokens, unspoken?.userText], [["tts:silent"], 40, "Continue."]);
   ledger.flush(9_000);
   eq("ledger: flush is idempotent", records.length, 3);
+  eq("ledger: a turn with no VAD or STT events has -1 speech timings", [unspoken?.speechStartSecs, unspoken?.speechMs, unspoken?.sttFinalMs], [-1, -1, -1]);
+
+  // VAD + STT timeline: two speech segments with a pause, then a barge-in that starts the next turn.
+  ledger.userSpeech(true, 10_000);
+  ledger.transcript(false, 11_000);
+  ledger.userSpeech(false, 12_000);
+  ledger.userSpeech(true, 12_500);
+  ledger.userSpeech(false, 13_000);
+  ledger.transcript(true, 13_400);
+  ledger.message(msg("user", "Fleeting means short."));
+  ledger.userSpeech(true, 15_000); // barge-in while the tutor speaks
+  ledger.message(msg("assistant", "Right, and", { interrupted: true }));
+  const timed = records[3];
+  eq("ledger: speech start is on the lesson clock", timed?.speechStartSecs, 9);
+  eq("ledger: speech spans first start → last end; STT from the first start", [timed?.speechMs, timed?.sttFirstTextMs, timed?.sttFinalMs], [3000, 1000, 3400]);
+  ledger.userSpeech(false, 16_000);
+  ledger.transcript(true, 16_300);
+  ledger.message(msg("assistant", "Go on."));
+  const barged = records[4];
+  eq("ledger: a barge-in's speech start carries into the next turn", [barged?.speechStartSecs, barged?.speechMs, barged?.sttFinalMs], [14, 1000, 1300]);
 }
 
 // ── Silent speech (docs/2026-10-02-livekit-silent-tts-on-spent-quota.md) ────────────────────────

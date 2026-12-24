@@ -288,6 +288,15 @@ export interface TurnRecord {
   ttsTtfbMs: number;
   /** Learner stopped → first tutor audio. */
   e2eLatencyMs: number;
+  // learner speech (VAD) and STT; optional because rows stored before 2026-12-22 lack them. -1 = not seen.
+  /** VAD: the learner's first speech in this turn started, on the `atSecs` clock. */
+  speechStartSecs?: number;
+  /** VAD: first speech start → last speech end. */
+  speechMs?: number;
+  /** First speech start → the first non-empty transcript, interim or final. */
+  sttFirstTextMs?: number;
+  /** First speech start → the last final transcript. Minus `speechMs` = how long STT lagged the voice. */
+  sttFinalMs?: number;
   // Claude
   model: string;
   /** Billed requests thrown away by preemptive generation. */

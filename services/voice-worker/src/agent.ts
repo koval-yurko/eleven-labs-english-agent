@@ -111,6 +111,7 @@ function ledgerSink(conversationId: string): (record: TurnRecord) => void {
     appendFileSync(file, `${JSON.stringify(record)}\n`);
     console.log(
       `[ledger] #${record.seq} e2e=${record.e2eLatencyMs}ms eot=${record.endOfTurnDelayMs}ms ` +
+        `speech=${record.speechMs}ms sttFirst=${record.sttFirstTextMs}ms sttFinal=${record.sttFinalMs}ms ` +
         `ttft=${record.llmTtftMs}ms ttfb=${record.ttsTtfbMs}ms in=${record.inputTokens} ` +
         `cacheRead=${record.cacheReadTokens} cacheWrite=${record.cacheWriteTokens} out=${record.outputTokens}` +
         (record.preemptiveAttempts ? ` preemptive=${record.preemptiveAttempts}` : "") +
@@ -349,6 +350,20 @@ export default defineAgent({
     });
     session.on(voice.AgentSessionEventTypes.FunctionToolsExecuted, ({ functionCalls }) => {
       ledger.toolsExecuted(functionCalls.map((c) => c.name));
+    });
+    // A live timeline on the lesson clock: VAD, STT and the agent's state. Never the learner's words.
+    const at = (ms: number) => `${((ms - startedAtMs) / 1000).toFixed(2)}s`;
+    session.on(voice.AgentSessionEventTypes.UserStateChanged, ({ newState, createdAt }) => {
+      ledger.userSpeech(newState === "speaking", createdAt);
+      console.log(`[timeline] ${at(createdAt)} user ${newState}`);
+    });
+    session.on(voice.AgentSessionEventTypes.UserInputTranscribed, ({ transcript, isFinal, createdAt }) => {
+      if (!transcript.trim()) return;
+      ledger.transcript(isFinal, createdAt);
+      if (isFinal) console.log(`[timeline] ${at(createdAt)} stt final (${transcript.length} chars)`);
+    });
+    session.on(voice.AgentSessionEventTypes.AgentStateChanged, ({ newState, createdAt }) => {
+      console.log(`[timeline] ${at(createdAt)} agent ${newState}`);
     });
     session.on(voice.AgentSessionEventTypes.AgentFalseInterruption, ({ resumed }) => {
       ledger.falseInterruption(resumed);
