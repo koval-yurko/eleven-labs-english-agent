@@ -80,6 +80,20 @@ const VOICEBOX_STT_MODELS: readonly [id: string, model: string, name: string][] 
  */
 export const STT_A_URL = "https://stt-a-qwen3-asr-diar-9ab8x8pr.ew.gateway.dev/modal";
 export const STT_B_URL = "https://stt-b-whisper-turbo-fastapi-727725416031.europe-west1.gateway.dev/modal";
+/** The same STT-B server on the Mac, public at models.kovalchuk.win; the key is LOCAL_API_KEY. */
+export const LOCAL_MAC_STT_URL = "https://models.kovalchuk.win/stt-b";
+
+/** An STT-B server: Whisper turbo streaming over /v1/listen, the key sent as `x-api-key`. */
+function sttBWhisper(label: string, baseUrl: string, keyName: string): SttProfile {
+  return {
+    label,
+    secrets: [keyName],
+    accepts: [],
+    create: () => new ListenSTT({ baseUrl, apiKey: env(keyName)!, model: "whisper-large-v3-turbo" }),
+    // Final ~2.1 s after the audio ends (research doc §12).
+    finalLagMs: 2100,
+  };
+}
 
 export const STT_PROFILES: Record<string, SttProfile> = {
   deepgram: {
@@ -100,14 +114,9 @@ export const STT_PROFILES: Record<string, SttProfile> = {
     finalLagMs: 2400,
   },
   // STT-B: streaming over /v1/listen, partials about every 1 s.
-  "custom-whisper-large-v3-turbo": {
-    label: "STT-B Whisper large-v3 turbo (our gateway, streaming)",
-    secrets: ["STT_B_API_KEY"],
-    accepts: [],
-    create: () => new ListenSTT({ baseUrl: STT_B_URL, apiKey: env("STT_B_API_KEY")!, model: "whisper-large-v3-turbo" }),
-    // Final ~2.1 s after the audio ends (research doc §12).
-    finalLagMs: 2100,
-  },
+  "custom-whisper-large-v3-turbo": sttBWhisper("STT-B Whisper large-v3 turbo (our gateway, streaming)", STT_B_URL, "STT_B_API_KEY"),
+  // The same model on the Mac (models.kovalchuk.win); the Cloud worker reaches it too.
+  "local-mac-stt-b": sttBWhisper("STT-B Whisper large-v3 turbo (local Mac, streaming)", LOCAL_MAC_STT_URL, "LOCAL_API_KEY"),
 };
 
 export function missingSttSecrets(profile: SttProfile): string[] {

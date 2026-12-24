@@ -104,6 +104,8 @@ function voiceboxProfile(
 
 /** TTS-B Qwen3-TTS behind our gateway (Modal); reachable from the Mac and from LiveKit Cloud. */
 export const TTS_B_URL = "https://tts-b-qwen3-tts-727725416031.europe-west1.gateway.dev/modal";
+/** The same TTS-B server on the Mac, public at models.kovalchuk.win; the key is LOCAL_API_KEY. */
+export const LOCAL_MAC_TTS_URL = "https://models.kovalchuk.win/tts-b";
 /**
  * "Men 1" for TTS-B: the first 8.2 s of the English sample of the Voicebox profile "Men 1", and its
  * exact words. A file in the worker because TTS-B has no voice ids: every request sends it.
@@ -112,6 +114,23 @@ const TTS_B_MEN_1 = {
   clip: new URL("../voices/men-1.wav", import.meta.url).pathname,
   text: "Hello, and welcome to your English lesson. I will be your teacher today. We are going to learn ten new words about travel.",
 };
+
+/** A TTS-B server speaking as "Men 1": one request per sentence, the key sent as `x-api-key`. */
+function ttsBMen1(label: string, baseUrl: string, keyName: string): TtsProfile {
+  return {
+    label,
+    secrets: [keyName],
+    accepts: [],
+    create: () =>
+      new TtsBTTS({
+        baseUrl,
+        apiKey: process.env[keyName] ?? "",
+        refAudio: wavDataUrl(TTS_B_MEN_1.clip),
+        refText: TTS_B_MEN_1.text,
+        language: "English",
+      }),
+  };
+}
 
 export const TTS_PROFILES: Record<string, TtsProfile> = {
   deepgram: {
@@ -150,20 +169,10 @@ export const TTS_PROFILES: Record<string, TtsProfile> = {
     local: true,
     voice: { name: "Woman 2", profileId: VOICEBOX_WOMAN_2_PROFILE_ID },
   }),
-  // `words-4.7`: TTS-B with the voice "Men 1", one request per sentence.
-  "tts-b-men-1": {
-    label: "TTS-B Qwen3-TTS (our gateway), \"Men 1\"",
-    secrets: ["TTS_B_API_KEY"],
-    accepts: [],
-    create: () =>
-      new TtsBTTS({
-        baseUrl: TTS_B_URL,
-        apiKey: process.env.TTS_B_API_KEY ?? "",
-        refAudio: wavDataUrl(TTS_B_MEN_1.clip),
-        refText: TTS_B_MEN_1.text,
-        language: "English",
-      }),
-  },
+  // `words-4.7`: TTS-B with the voice "Men 1", one request per sentence. `words-4.8`: the same on the Mac.
+  "tts-b-men-1": ttsBMen1("TTS-B Qwen3-TTS (our gateway), \"Men 1\"", TTS_B_URL, "TTS_B_API_KEY"),
+  // The same model and voice on the Mac (models.kovalchuk.win); the Cloud worker reaches it too.
+  "local-mac-tts-b": ttsBMen1("TTS-B Qwen3-TTS (local Mac), \"Men 1\"", LOCAL_MAC_TTS_URL, "LOCAL_API_KEY"),
 };
 
 export function missingSecrets(profile: TtsProfile): string[] {

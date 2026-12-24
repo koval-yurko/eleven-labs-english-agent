@@ -34,6 +34,7 @@ import {
   missingSecrets,
   resolveTtsProfile,
   TTS_B_URL,
+  LOCAL_MAC_TTS_URL,
   TTS_PROFILES,
 } from "./tts-profiles.ts";
 import { TtsBTTS } from "./tts-b.ts";
@@ -46,7 +47,7 @@ import { z } from "zod";
 import { splitOptions } from "./profile-options.ts";
 import { InteractionsSTT, STT_A_KEEP_ALIVE_MS } from "./interactions-stt.ts";
 import { ListenSTT, resultEvents } from "./listen-stt.ts";
-import { STT_A_URL, STT_B_URL } from "./stt-profiles.ts";
+import { LOCAL_MAC_STT_URL, STT_A_URL, STT_B_URL } from "./stt-profiles.ts";
 import { Waker, wakerOf } from "@tutor/llm/wake";
 
 const failures: string[] = [];
@@ -627,6 +628,8 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
     for (const name of ["DEEPGRAM_API_KEY", "DASHSCOPE_API_KEY", "QWEN_WORKSPACE_ID"]) delete process.env[name];
     delete process.env.TTS_B_API_KEY;
     eq("tts: tts-b-men-1 needs TTS_B_API_KEY", missingSecrets(TTS_PROFILES["tts-b-men-1"]!), ["TTS_B_API_KEY"]);
+    delete process.env.LOCAL_API_KEY;
+    eq("tts: local-mac-tts-b needs LOCAL_API_KEY", missingSecrets(TTS_PROFILES["local-mac-tts-b"]!), ["LOCAL_API_KEY"]);
     eq("tts: qwen without keys names both", missingSecrets(TTS_PROFILES.qwen!), ["DASHSCOPE_API_KEY", "QWEN_WORKSPACE_ID"]);
     let message = "";
     try {
@@ -640,6 +643,7 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
       DASHSCOPE_API_KEY: "offline",
       QWEN_WORKSPACE_ID: "ws-offline",
       TTS_B_API_KEY: "offline",
+      LOCAL_API_KEY: "local-offline",
     });
     for (const id of Object.keys(TTS_PROFILES)) ok(`tts: ${id} builds on its keys`, Boolean(createTtsFor(id)));
     ok("tts: voicebox streams text in over /tts/ws", createTtsFor("voicebox").capabilities.streaming);
@@ -672,6 +676,8 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
     const clip = Buffer.from(ttsB.opts.refAudio.slice("data:audio/wav;base64,".length), "base64");
     const clipS = (clip.length - 44) / 48_000;
     ok("tts: tts-b-men-1 sends its reference clip as a WAV data URL of 5–10 s", clip.subarray(0, 4).toString() === "RIFF" && clipS >= 5 && clipS <= 10);
+    const localTts = createTtsFor("local-mac-tts-b") as TtsBTTS;
+    eq("tts: local-mac-tts-b is TTS-B on the Mac with LOCAL_API_KEY and the same voice", [localTts.opts.baseUrl, localTts.opts.apiKey, localTts.opts.refAudio === ttsB.opts.refAudio], [LOCAL_MAC_TTS_URL, "local-offline", true]);
     ok("tts: the reference clip is read once", (createTtsFor("tts-b-men-1") as TtsBTTS).opts.refAudio === ttsB.opts.refAudio);
     eq("tts: the voice the version declares by default is the profile's own", VOICEBOX_VOICES["woman-2"]!.profileId, VOICEBOX_WOMAN_2_PROFILE_ID);
   } finally {
@@ -1561,6 +1567,11 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
   const b = createSttFor("custom-whisper-large-v3-turbo") as ListenSTT;
   eq("stt: STT-A profile → the STT-A gateway, auto-detect", [a instanceof InteractionsSTT, a.opts.baseUrl, a.opts.apiKey, a.opts.language], [true, STT_A_URL, "a", undefined]);
   eq("stt: STT-B profile → the STT-B gateway, auto-detect", [b instanceof ListenSTT, b.opts.baseUrl, b.opts.apiKey, b.opts.language], [true, STT_B_URL, "b", undefined]);
+  delete process.env.LOCAL_API_KEY;
+  eq("stt: local-mac-stt-b needs LOCAL_API_KEY", missingSttSecrets(STT_PROFILES["local-mac-stt-b"]!), ["LOCAL_API_KEY"]);
+  process.env.LOCAL_API_KEY = "local";
+  const mac = createSttFor("local-mac-stt-b") as ListenSTT;
+  eq("stt: the local-mac profile → STT-B on the Mac with LOCAL_API_KEY, waking on its /health", [mac instanceof ListenSTT, mac.opts.baseUrl, mac.opts.apiKey, mac.waker.opts.url], [true, LOCAL_MAC_STT_URL, "local", `${LOCAL_MAC_STT_URL}/health`]);
   ok("stt: both wake on /health of their gateway", a.waker.opts.url === `${STT_A_URL}/health` && b.waker.opts.url === `${STT_B_URL}/health`);
   eq("stt: only STT-A asks for a keep-alive (an open STT-B socket keeps its GPU busy)", [a.waker.opts.keepAliveMs, b.waker.opts.keepAliveMs], [240_000, undefined]);
   ok("wake: wakerOf finds the STT's and the LLM's waker, and none on Deepgram", wakerOf(a) === a.waker && wakerOf(new OpenAiCompatLLM({ baseUrl: "http://x/v1", model: "m", wakeUrl: "http://x/health" })) !== undefined && wakerOf({}) === undefined);
