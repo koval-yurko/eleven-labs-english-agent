@@ -1,6 +1,6 @@
 name: Deploy voice worker (Mac)
 
-# Deploys the `tutor-local` worker — the one that serves words-4.4 next to Voicebox — on the
+# Deploys the `tutor-local` worker — the one that serves words-4.4 next to Voicebox, and words-4.8 — on the
 # maintainer's Mac, through the same self-hosted runner as ship-preview.yml. The LiveKit Cloud
 # worker (`tutor`) is deploy-voice-worker.yml; both run on the same pushes.
 #

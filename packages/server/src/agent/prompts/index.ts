@@ -102,7 +102,7 @@ export const DEFAULT_SILENCE_END_CALL_TIMEOUT_SECONDS = -1;
  * and the STT swapped for our own TTS-B Qwen3-TTS (TTS profile `tts-b-men-1`) and STT-B Whisper turbo,
  * on the Cloud worker; the learner may pick STT-A Qwen3-ASR or Deepgram instead. `words-4.8` is
  * `words-4.7` with the same STT-B and TTS-B served from the Mac at models.kovalchuk.win (profiles
- * `local-mac-stt-b`, `local-mac-tts-b`, key LOCAL_API_KEY), still on the Cloud worker.
+ * `local-mac-stt-b`, `local-mac-tts-b`, key LOCAL_API_KEY), served by the Mac worker (`tutor-local`).
  * Two retired candidates are worth knowing about when reading old debug reports: `words-4.2` first
  * named a Gemini Flash TTS (reports 407fcad4 and 1aecfbcf, died within a minute: 10 requests/min and
  * 100/day cannot carry a lesson), and `words-4.3` was the chunked lesson before it took the name

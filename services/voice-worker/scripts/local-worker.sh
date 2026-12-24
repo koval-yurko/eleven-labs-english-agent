@@ -16,7 +16,7 @@
 # The last $KEEP releases stay for `rollback`.
 #
 # The LaunchAgent sets LIVEKIT_AGENT_NAME=tutor-local, so this worker gets only the versions with
-# `worker: "local"` (words-4.4) and the LiveKit Cloud worker keeps the rest. `.env` is the same file
+# `worker: "local"` (words-4.4, words-4.8) and the LiveKit Cloud worker keeps the rest. `.env` is the same file
 # as the Cloud worker's (`pnpm env:push --target worker`); words-4.4 speaks with the
 # `voicebox-local` profile, which ignores its tunnel VOICEBOX_TTS_URL.
 #
