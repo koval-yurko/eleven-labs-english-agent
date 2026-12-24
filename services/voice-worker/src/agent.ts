@@ -18,7 +18,7 @@ import "./env.ts";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { ReadableStream } from "node:stream/web";
 import { fileURLToPath } from "node:url";
-import { cli, defineAgent, ServerOptions, voice, type JobContext } from "@livekit/agents";
+import { cli, defineAgent, ServerOptions, voice, type JobContext, type stt, type tts } from "@livekit/agents";
 import { ParticipantKind } from "@livekit/rtc-node";
 import {
   HELD_RESUME_PREFIX,
@@ -293,7 +293,20 @@ export default defineAgent({
         speechFailed();
       },
     );
-    const voiceTts = createTtsFor(voiceChoice.tts.profile, voiceChoice.tts.options);
+    /**
+     * A profile this worker cannot build (a missing secret, reports `41ef74cd`/`7bef0c31`: the Mac
+     * worker had no LOCAL_API_KEY) ends the lesson with the reason. A throw here crashed the job, and
+     * the phone saw only "tutor left without ending the lesson".
+     */
+    let voiceTts: tts.TTS;
+    let voiceStt: stt.STT;
+    try {
+      voiceTts = createTtsFor(voiceChoice.tts.profile, voiceChoice.tts.options);
+      voiceStt = createSttFor(voiceChoice.stt.profile, voiceChoice.stt.options);
+    } catch (e) {
+      await failLesson(`The tutor could not start: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
     // Open the socket the first reply will use now, while the room is still being set up.
     if (voiceTts instanceof QwenTTS) {
       voiceTts.warm();
@@ -303,7 +316,6 @@ export default defineAgent({
     if (voiceTts instanceof VoiceboxTTS) voiceTts.warm();
     // Start TTS-B now, at the same time as the LLM: each container takes minutes to start (report §11).
     if (voiceTts instanceof TtsBTTS) void voiceTts.wake();
-    const voiceStt = createSttFor(voiceChoice.stt.profile, voiceChoice.stt.options);
     const session = new voice.AgentSession({
       // A Voicebox STT loads its model in `prewarm()`, which the session calls when the agent starts.
       stt: voiceStt,
