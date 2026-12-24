@@ -61,6 +61,13 @@ export class TurnLedger {
   #toolCalls: string[] = [];
   #errors: string[] = [];
   #falseInterruptionResumed = false;
+  // Epoch ms, from `UserStateChanged` (VAD) and `UserInputTranscribed`.
+  #speaking = false;
+  #segmentStartMs: number | undefined;
+  #speechStartMs: number | undefined;
+  #speechEndMs: number | undefined;
+  #firstTextMs: number | undefined;
+  #finalMs: number | undefined;
 
   constructor(opts: { model: string; startedAtMs: number; onRecord: (record: TurnRecord) => void }) {
     this.#model = opts.model;
@@ -80,6 +87,22 @@ export class TurnLedger {
 
   toolsExecuted(names: string[]): void {
     this.#toolCalls.push(...names);
+  }
+
+  /** The VAD says the learner started (true) or stopped (false) speaking. */
+  userSpeech(speaking: boolean, atMs: number): void {
+    if (speaking && !this.#speaking) {
+      this.#segmentStartMs = atMs;
+      this.#speechStartMs ??= atMs;
+    }
+    if (!speaking && this.#speaking) this.#speechEndMs = atMs;
+    this.#speaking = speaking;
+  }
+
+  /** A non-empty transcript from the STT, interim or final. */
+  transcript(isFinal: boolean, atMs: number): void {
+    this.#firstTextMs ??= atMs;
+    if (isFinal) this.#finalMs = atMs;
   }
 
   falseInterruption(resumed: boolean): void {
@@ -131,6 +154,9 @@ export class TurnLedger {
     // arrives as two messages, only one of them may carry the delay.
     const firstOf = (key: keyof LedgerMessage["metrics"]) =>
       agent.metrics[key] ?? users.findLast((u) => u.metrics[key] !== undefined)?.metrics[key];
+    const start = this.#speechStartMs;
+    const sinceStart = (atMs: number | undefined) =>
+      start === undefined || atMs === undefined || atMs < start ? -1 : Math.round(atMs - start);
 
     this.#onRecord({
       seq: this.#seq++,
@@ -145,6 +171,10 @@ export class TurnLedger {
       llmTtftMs: agent.metrics.llmNodeTtft !== undefined ? ms(agent.metrics.llmNodeTtft) : (kept.at(-1)?.ttftMs ?? -1),
       ttsTtfbMs: ms(agent.metrics.ttsNodeTtfb),
       e2eLatencyMs: ms(agent.metrics.e2eLatency),
+      speechStartSecs: start === undefined ? -1 : (start - this.#startedAtMs) / 1000,
+      speechMs: sinceStart(this.#speechEndMs),
+      sttFirstTextMs: sinceStart(this.#firstTextMs),
+      sttFinalMs: sinceStart(this.#finalMs),
       model: kept.at(-1)?.model ?? this.#model,
       preemptiveAttempts: this.#calls.length - kept.length,
       // The adapter's promptTokens already includes both cache buckets; this field is the UNcached part.
@@ -162,5 +192,10 @@ export class TurnLedger {
     this.#toolCalls = [];
     this.#errors = [];
     this.#falseInterruptionResumed = false;
+    // A learner still speaking (a barge-in) has started the next turn: keep that segment's start.
+    this.#speechStartMs = this.#speaking ? this.#segmentStartMs : undefined;
+    this.#speechEndMs = undefined;
+    this.#firstTextMs = undefined;
+    this.#finalMs = undefined;
   }
 }
