@@ -51,6 +51,7 @@ cmd_deploy() {
   [[ -f $ENV_FILE ]] || die "$ENV_FILE is missing — copy services/voice-worker/.env there (chmod 600)"
   command -v node >/dev/null || die "node is not on PATH"
   command -v pnpm >/dev/null || die "pnpm is not on PATH"
+  warn_missing_keys "$src/services/voice-worker/.env.example"
 
   local sha release
   sha=$(git -C "$src" rev-parse --short=12 HEAD)
@@ -157,6 +158,21 @@ cmd_uninstall() {
 }
 
 # ── Steps ────────────────────────────────────────────────────────────────────
+
+# $ENV_FILE is not the repo's .env, so a key added to .env.example does not reach this worker by
+# itself (words-4.8 failed on the missing LOCAL_API_KEY, reports 41ef74cd and 7bef0c31). A warning,
+# not a stop: some Cloud-only keys may be left out here on purpose.
+warn_missing_keys() {
+  local example=$1 key missing=()
+  [[ -f $example ]] || return 0
+  while IFS= read -r key; do
+    grep -qE "^${key}=." "$ENV_FILE" || missing+=("$key")
+  done < <(sed -nE 's/^([A-Z][A-Z0-9_]*)=.*/\1/p' "$example")
+  if ((${#missing[@]} > 0)); then
+    echo "WARNING: $ENV_FILE has no value for: ${missing[*]}" >&2
+    echo "         a lesson whose profile needs one of these ends with \"The tutor could not start\"." >&2
+  fi
+}
 
 # Rewritten on every deploy with the node that runs the deploy: launchd never loads nvm, and a
 # node upgrade should reach the worker with the next deploy rather than leave it on a deleted path.
