@@ -62,7 +62,7 @@ Fill the new `.env` using the existing project/vendor credentials:
 | `VOICEBOX_TTS_URL`, `VOICEBOX_STT_URL`, `VOICEBOX_API_KEY` | The Cloud worker through the tunnel: `VOICEBOX_TTS_URL` for the TTS profile `voicebox` (`words-4.3`), `VOICEBOX_STT_URL` for the STT profiles `voicebox-remote-<model>`; the key goes to both. `words-4.4` and `words-4.5` ignore all three and use the workers on `127.0.0.1` (`VOICEBOX_LOCAL_TTS_URL`, `VOICEBOX_LOCAL_STT_URL`) |
 | `TTS_B_API_KEY` | Only `words-4.7` (TTS profile `tts-b-men-1`, TTS-B Qwen3-TTS on our gateway, sent as `x-api-key`) |
 | `STT_B_API_KEY`, `SST_A_API_KEY` | Only our own STT endpoints (`words-4.7`): STT-B Whisper turbo (`custom-whisper-large-v3-turbo`) and STT-A Qwen3-ASR (`custom-qwen3-asr-1.7b`, the name has this spelling) |
-| `LOCAL_API_KEY` | Only the `local-mac-*` profiles: STT-B Whisper turbo (`local-mac-stt-b`) and TTS-B "Men 1" (`local-mac-tts-b`), used by `words-4.8` on the Mac at `models.kovalchuk.win`, sent as `x-api-key` |
+| `LOCAL_API_KEY` | Only the `local-mac-*` profiles: STT-B Whisper turbo (`local-mac-stt-b`) and TTS-B "Men 1" (`local-mac-tts-b`), used by `words-4.8` (served by the Mac worker `tutor-local`) on the Mac at `models.kovalchuk.win`, sent as `x-api-key` |
 | `LIVEKIT_AGENT_NAME` | Unset = `tutor`. Only the worker on the Voicebox Mac sets `tutor-local`; set it in the shell, not in `.env` |
 | `ELEVENLABS_API_KEY` | Only `stt:check`; the worker no longer speaks with ElevenLabs |
 | `LIVEKIT_GRANT_SECRET` | Must match the backend's value exactly |

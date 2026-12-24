@@ -2,8 +2,9 @@
  * words-4.8 — `words-4.7` with both speech models served from the Mac at models.kovalchuk.win
  * instead of the gateways: STT-B Whisper large-v3 turbo (STT profile `local-mac-stt-b`) and TTS-B
  * Qwen3-TTS with the voice "Men 1" (TTS profile `local-mac-tts-b`). Same models, same protocols, one
- * key: LOCAL_API_KEY. The address is public, so the LiveKit Cloud worker serves it; the lesson
- * needs the Mac to be on.
+ * key: LOCAL_API_KEY. The worker on the Mac serves it too (`worker: "local"`, dispatched to
+ * `tutor-local`), so the whole pipeline but the LLM runs on the Mac; when that worker or the models
+ * are not running, a lesson on this version gets no tutor.
  *
  * The learner may switch the STT back to the gateway's Whisper turbo, to STT-A Qwen3-ASR 1.7B or to
  * Deepgram Flux, to compare them on the same lesson.
@@ -14,9 +15,10 @@ import type { PromptVersion } from "./types";
 const version: PromptVersion = {
   ...words47,
   version: "words-4.8",
-  label: "4.8 · LiveKit — podcast lesson in chunks, STT-B + TTS-B \"Men 1\" on the local Mac",
+  label: "4.8 · LiveKit — podcast lesson in chunks, STT-B + TTS-B \"Men 1\" on the local Mac (Mac worker)",
   stt: "local-mac-stt-b",
   tts: "local-mac-tts-b",
+  worker: "local",
   customization: {
     fields: [
       {
