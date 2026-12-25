@@ -13,6 +13,12 @@
  *    first real lesson (2026-10-10) had one of 11 s when Claude took 10 s to start;
  *  - **fallback**: if nothing was queued ahead, ask for the next chunk a short beat after one ends.
  *
+ * After the tutor **answers the learner**, neither move is made at once: a chunk queued behind the
+ * answer would start the moment the answer ends, before the learner can react (2026-12-26, lesson
+ * RM_tvZWMbDTTjHz: "give me the list" → the list → the lesson ran straight on). Instead, once the answer
+ * has played to its end, the controller waits `answerDelayMs`; if the learner is still silent it asks
+ * the tutor to go back to the lesson (`fire(undefined, true)`).
+ *
  * Both are cancelled, or never made, in every case where the learner has the floor or the lesson is
  * not the tutor's to continue:
  *
@@ -40,14 +46,17 @@ export interface AutoContinueOptions {
   delayMs: number;
   /** After a pause is released: long enough for the phone's own resume message to win the race. */
   resumeDelayMs: number;
+  /** After an answer to the learner has played: their time to ask a follow-up before the lesson resumes. */
+  answerDelayMs: number;
   /** Consecutive automatic continues before it stops and waits for the learner. */
   maxRun: number;
   /**
    * Ask the tutor for the next chunk. `previous` is the text of the turn just written when this is a
    * prefetch (that turn is still being spoken, so the conversation does not contain it yet) and
-   * undefined for the fallback.
+   * undefined for the fallback. `afterAnswer` is true when the turn before was an answer to the learner
+   * and they said nothing more: the tutor is to go back to the lesson.
    */
-  fire: (previous: string | undefined) => QueuedReply | void;
+  fire: (previous: string | undefined, afterAnswer: boolean) => QueuedReply | void;
   /** Is the session idle right now? Checked when the fallback timer lands. */
   canFire: () => boolean;
   /** May a chunk be queued behind what is playing? (the learner is not speaking). Default: always. */
@@ -67,6 +76,8 @@ export class AutoContinue {
   /** The newest finished turn that was not yet used to queue a chunk after it. */
   #latest: string | null = null;
   #creating = false;
+  /** The reply speaking now (or last) answers the learner, not the lesson. */
+  #answering = false;
   #held = false;
   #complete = false;
   #disposed = false;
@@ -101,7 +112,7 @@ export class AutoContinue {
    */
   turnWritten(text: string, toolCalls: number): void {
     if (this.#o.prefetch === false) return;
-    if (this.#blocked() || toolCalls > 0) {
+    if (this.#blocked() || toolCalls > 0 || this.#answering) {
       this.#latest = null;
       return;
     }
@@ -109,8 +120,12 @@ export class AutoContinue {
     this.#tryPrefetch();
   }
 
-  /** Someone else's reply began (the phone's resume, an answer to the learner): ours are moot. */
-  speechStarted(): void {
+  /**
+   * Someone else's reply began (the phone's resume, an answer to the learner): ours are moot.
+   * `answer`: it answers the learner; undefined keeps what the reply before it was (a tool follow-up).
+   */
+  speechStarted(answer?: boolean): void {
+    if (answer !== undefined) this.#answering = answer;
     this.#clearTimer();
     this.#cancelQueued("another reply began");
   }
@@ -125,8 +140,10 @@ export class AutoContinue {
       if (this.#current === reply) this.#current = null;
     }
     this.#current ??= this.#queued.values().next().value ?? null;
-    if (naturally && this.#queued.size === 0) this.#schedule(this.#o.delayMs);
-    else this.#tryPrefetch();
+    if (naturally && this.#queued.size === 0) {
+      if (this.#answering) this.#schedule(this.#o.answerDelayMs, true);
+      else this.#schedule(this.#o.delayMs);
+    } else this.#tryPrefetch();
   }
 
   /** The learner is speaking: they have the floor, and the run of automatic chunks is over. */
@@ -185,7 +202,7 @@ export class AutoContinue {
     const previous = this.#latest;
     this.#latest = null;
     this.#clearTimer();
-    this.#launch(previous);
+    this.#launch(previous, false);
   }
 
   #blocked(): boolean {
@@ -219,11 +236,12 @@ export class AutoContinue {
     if (n > 0) this.#o.log?.(`dropped ${n} queued chunk${n === 1 ? "" : "s"}: ${why}`);
   }
 
-  #launch(previous: string | undefined): void {
+  #launch(previous: string | undefined, afterAnswer: boolean): void {
     this.#run += 1;
     this.#creating = true;
+    this.#answering = false;
     try {
-      const reply = this.#o.fire(previous);
+      const reply = this.#o.fire(previous, afterAnswer);
       if (reply) this.#queued.add(reply);
     } catch (e) {
       // Called from a timer, so a throw here kills the worker before LiveKit uploads the session
@@ -234,7 +252,7 @@ export class AutoContinue {
     }
   }
 
-  #schedule(delayMs: number): void {
+  #schedule(delayMs: number, afterAnswer = false): void {
     this.#clearTimer();
     if (this.#blocked()) return;
     if (this.#run >= this.#o.maxRun) {
@@ -248,7 +266,8 @@ export class AutoContinue {
         this.#o.log?.("not continuing: the session is busy");
         return;
       }
-      this.#launch(undefined);
+      if (afterAnswer) this.#o.log?.("the learner said nothing after the answer: back to the lesson");
+      this.#launch(undefined, afterAnswer);
     }, delayMs);
     this.#timer.unref();
   }

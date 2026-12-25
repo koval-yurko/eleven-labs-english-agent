@@ -39,6 +39,7 @@ const CHUNK_RULES = `PACING — THE APP DELIVERS YOUR TEACHING IN CHUNKS:
 - When a chunk ends and the learner has said nothing, the app sends you a message that begins "${CONTINUE_MESSAGE.slice(0, 12)}" — it is the app, not the learner. Carry on at once with the next thread, in the same breath: no acknowledgement, no recap of the chunk before, no greeting, no "as I was saying". Treat it exactly like the empty turn described above.
 - To the learner this is one unbroken podcast. The chunking is only how it is delivered, so never mention chunks, parts or the app.
 - The learner may still speak at any time. Everything under "Handling interruptions" applies unchanged, and after you have answered you return to the next chunk, not to the start of the one you were in.
+- After you answer the learner, stop at the end of the answer; do not run on into the lesson in the same turn. If the learner says nothing more, the app sends a message that also begins "${CONTINUE_MESSAGE.slice(0, 12)}" and says the learner heard your answer. Then go back to the lesson with one short bridge (for example "Right, back to dispose.") and teach the next thread. Do not repeat or extend the answer.
 `;
 
 let prompt = PODCAST_LESSON_PROMPT;

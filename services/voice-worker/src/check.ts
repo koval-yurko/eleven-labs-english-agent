@@ -460,16 +460,17 @@ function lastMessage(messages: ReturnType<typeof buildAnthropicMessages>["messag
   let busy = false;
   let learnerTalking = false;
   const fired: Array<string | undefined> = [];
+  const afterAnswers: boolean[] = [];
   const replies: Fake[] = [];
   const make = (over: Partial<ConstructorParameters<typeof AutoContinue>[0]> = {}) =>
     new AutoContinue({
-      delayMs: 20, resumeDelayMs: 40, maxRun: 60,
-      fire: (previous) => { fired.push(previous); const r = mk(); replies.push(r); return r; },
+      delayMs: 20, resumeDelayMs: 40, answerDelayMs: 80, maxRun: 60,
+      fire: (previous, afterAnswer) => { fired.push(previous); afterAnswers.push(afterAnswer); const r = mk(); replies.push(r); return r; },
       canFire: () => !busy,
       canPrefetch: () => !learnerTalking,
       ...over,
     });
-  const reset = () => { fired.length = 0; replies.length = 0; busy = false; learnerTalking = false; };
+  const reset = () => { fired.length = 0; afterAnswers.length = 0; replies.length = 0; busy = false; learnerTalking = false; };
 
   // — prefetch —
   reset();
@@ -537,6 +538,42 @@ function lastMessage(messages: ReturnType<typeof buildAnthropicMessages>["messag
     eq("fallback: ...and leaves the controller usable (not stuck in creating)", thrower.creating, false);
     thrower.dispose();
   }
+
+  // An answer to the learner (2026-12-26, RM_tvZWMbDTTjHz): "give me the list" → the list → the next
+  // chunk, prefetched behind the answer, started at once and the learner had no time to react.
+  reset();
+  ac = make();
+  ac.turnWritten("chunk one", 0); // a chunk is playing, the next one queued behind it
+  ac.learnerSpoke();
+  ac.speechStarted(true); // LiveKit's reply to the learner
+  ac.turnWritten("here is the list", 0);
+  eq("answer: nothing is queued behind an answer to the learner", fired.length, 1);
+  ac.speechStarted(undefined); // its tool follow-up
+  ac.turnWritten("and one more thing", 0);
+  eq("answer: ...nor behind its tool follow-up", fired.length, 1);
+  ac.speechEnded(true, undefined); // the answer played to its end
+  await settle(40);
+  eq("answer: the lesson does not resume at the fallback beat", fired.length, 1);
+  await settle(80);
+  eq("answer: after the learner's silence the tutor is asked to go back to the lesson", afterAnswers, [false, true]);
+  ac.speechEnded(true, replies[1]); // that chunk ends: the lesson runs on as usual
+  await settle(40);
+  eq("answer: ...and the chunk after it is an ordinary continue", afterAnswers, [false, true, false]);
+  ac.dispose();
+
+  reset();
+  ac = make();
+  ac.speechStarted(true);
+  ac.speechEnded(true, undefined);
+  await settle(40);
+  ac.learnerSpoke(); // a follow-up question inside the wait
+  await settle(80);
+  eq("answer: a learner who speaks inside the wait gets no continue", fired.length, 0);
+  ac.speechStarted(false); // the phone's resume message: not an answer
+  ac.speechEnded(true, undefined);
+  await settle(40);
+  eq("answer: a reply that is not an answer keeps the short fallback beat", afterAnswers, [false]);
+  ac.dispose();
 
   // lesson_complete is called from INSIDE the reply that is speaking the goodbye: it must not be cut.
   reset();

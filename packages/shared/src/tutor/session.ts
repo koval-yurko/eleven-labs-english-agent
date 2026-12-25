@@ -88,9 +88,17 @@ export const UNHEARD_RESUME_MESSAGE =
 export const CONTINUE_MESSAGE =
   "[Continue — the learner is listening and has said nothing. Carry on with the next part of the lesson.]";
 
+/**
+ * The same signal after the tutor answered the learner and the learner said nothing more: go back to
+ * the lesson. Starts like `CONTINUE_MESSAGE` on purpose, so the chunked prompt knows it is the app.
+ */
+export const RETURN_TO_LESSON_MESSAGE =
+  "[Continue — the learner heard your answer and has said nothing more. Go back to the lesson where you left it.]";
+
 export const HIDDEN_KICKOFF_MESSAGES: readonly string[] = [
   KICKOFF_MESSAGE,
   CONTINUE_MESSAGE,
+  RETURN_TO_LESSON_MESSAGE,
   RESUME_MESSAGE,
   PAUSE_RESUME_MESSAGE,
   PAUSE_STOP_MESSAGE,

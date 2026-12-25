@@ -1,4 +1,4 @@
-import { CONTINUE_MESSAGE, HIDDEN_KICKOFF_MESSAGES, KICKOFF_MESSAGE, type TranscriptLine } from "@tutor/shared/tutor/session";
+import { CONTINUE_MESSAGE, HIDDEN_KICKOFF_MESSAGES, KICKOFF_MESSAGE, RETURN_TO_LESSON_MESSAGE, type TranscriptLine } from "@tutor/shared/tutor/session";
 import type { EvalMessage, TutorReference } from "@tutor/eval/suites/tutor-turns/schema";
 
 /**
@@ -188,6 +188,6 @@ export function turnRequest(lesson: EvalLesson, index: number): TurnRequest {
 export function requestKind(messages: EvalMessage[]): "lesson-start" | "continue" | "resume" | "learner" {
   const last = messages.at(-1)?.content ?? "";
   if (messages.length === 1 && last === KICKOFF_MESSAGE) return "lesson-start";
-  if (last === CONTINUE_MESSAGE) return "continue";
+  if (last === CONTINUE_MESSAGE || last === RETURN_TO_LESSON_MESSAGE) return "continue";
   return HIDDEN_KICKOFF_MESSAGES.includes(last) ? "resume" : "learner";
 }
