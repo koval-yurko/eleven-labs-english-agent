@@ -513,6 +513,8 @@ export default defineAgent({
      * reads as `onEnd("error")`, so it must be sent before the room is left, never after.
      */
     ctx.addShutdownCallback(async () => {
+      // First: the RPCs below can take seconds, and a chunk asked for meanwhile throws on a closing session.
+      autoContinue?.dispose();
       // A failed lesson has already said so (`tutor.failed`); `tutor.ending` would turn it into a
       // clean goodbye on the phone.
       for (const p of failed ? [] : listeners) {
@@ -526,7 +528,6 @@ export default defineAgent({
             // The phone may already be gone — that is the learner hanging up, not a failure.
           });
       }
-      autoContinue?.dispose();
       if (voiceTts instanceof QwenTTS) voiceTts.pool.closeAll();
       // Before the final post, so a turn that never closed travels with it.
       ledger.flush(Date.now());

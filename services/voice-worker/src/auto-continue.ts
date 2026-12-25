@@ -225,6 +225,10 @@ export class AutoContinue {
     try {
       const reply = this.#o.fire(previous);
       if (reply) this.#queued.add(reply);
+    } catch (e) {
+      // Called from a timer, so a throw here kills the worker before LiveKit uploads the session
+      // report (2026-12-26: "AgentSession is closing" at lesson end, 9 lessons without audio).
+      this.#o.log?.(`could not ask for the next chunk: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       this.#creating = false;
     }

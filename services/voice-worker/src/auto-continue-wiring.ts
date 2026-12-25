@@ -52,5 +52,7 @@ export function wireAutoContinue(
   session.on(voice.AgentSessionEventTypes.UserStateChanged, ({ newState }) => {
     if (newState === "speaking") controller.learnerSpoke();
   });
+  // A closing session refuses generateReply(); stop before the shutdown callbacks run.
+  session.on(voice.AgentSessionEventTypes.Close, () => controller.dispose());
   return controller;
 }
