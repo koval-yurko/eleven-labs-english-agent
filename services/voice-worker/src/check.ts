@@ -520,6 +520,24 @@ function lastMessage(messages: ReturnType<typeof buildAnthropicMessages>["messag
   eq("prefetch: ...and nothing more is queued", fired.length, 1);
   ac.dispose();
 
+  // At lesson end the session refuses generateReply() with a throw; from the fallback timer that
+  // killed the worker before LiveKit uploaded the session report (2026-12-26, 9 lessons without audio).
+  reset();
+  {
+    const logs: string[] = [];
+    let attempts = 0;
+    const thrower = make({
+      fire: () => { attempts += 1; throw new Error("AgentSession is closing, cannot use generateReply()"); },
+      log: (m) => logs.push(m),
+    });
+    thrower.speechEnded(true, undefined); // schedules the fallback timer
+    await settle(60);
+    eq("fallback: a fire() that throws inside the timer is caught, not left to crash the worker", attempts, 1);
+    eq("fallback: ...and is logged", logs.some((m) => m.includes("AgentSession is closing")), true);
+    eq("fallback: ...and leaves the controller usable (not stuck in creating)", thrower.creating, false);
+    thrower.dispose();
+  }
+
   // lesson_complete is called from INSIDE the reply that is speaking the goodbye: it must not be cut.
   reset();
   ac = make();
