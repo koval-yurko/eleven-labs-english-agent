@@ -1,0 +1,10 @@
+# Approvals policy: https://github.com/koval-yurko/pr-agents/blob/master/docs/reference/policy-file.md
+# The PR is held by default. When the Reviewer passes (no open Important finding),
+# Approvals approves the PR and needs no person.
+version: 1
+rules:
+  - purpose: "The bot approves a change when the Reviewer finds no Important issue."
+    paths: ["**"]
+    verdict: { bot: blocks }
+    override:
+      - { if: "reviewer/code_review = pass", verdict: { bot: approves, seats: 0 } }
