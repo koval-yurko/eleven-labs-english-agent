@@ -368,6 +368,7 @@ function lastMessage(messages: ReturnType<typeof buildAnthropicMessages>["messag
   ok("turn plans: minDelay < maxDelay in every plan", plans.every((p) => p.endpointing.minDelay < p.endpointing.maxDelay));
   ok("turn plans: values are milliseconds, not the doc's seconds", plans.every((p) => p.endpointing.minDelay >= 100));
   eq("turn plans: a lesson that names no plan is patient", turnHandlingFor(undefined), TURN_PLANS.patient);
+  eq("turn plans: patient waits at most 2.5 s for an unfinished-sounding turn (RM_Sd9LDK77XLzT)", TURN_PLANS.patient.endpointing, { minDelay: 800, maxDelay: 2500 });
   const slow = turnHandlingFor("patient", 2100).interruption!;
   eq("turn plans: a slow STT pauses the voice on the VAD alone", [slow.minWords, slow.minDuration], [0, 500]);
   ok("turn plans: a slow STT's final lands before a paused voice resumes", (slow.falseInterruptionTimeout ?? 0) > 2100);
