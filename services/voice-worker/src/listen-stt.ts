@@ -60,7 +60,15 @@ export interface ListenResults {
   start?: number;
   duration?: number;
   channel?: { alternatives?: { transcript?: string; language?: string; confidence?: number }[] };
+  /** True on the final that answers a `Finalize`. */
+  from_finalize?: boolean;
 }
+
+/**
+ * After the session VAD reports the end of the learner's speech, wait this long before `Finalize`; new
+ * speech cancels it. The VAD has already waited its own silence window (~550 ms) by then.
+ */
+export const FINALIZE_AFTER_SILENCE_MS = 200;
 
 function parse(data: WebSocket.RawData): ListenResults {
   try {
@@ -202,7 +210,38 @@ export class ListenSTT extends stt.STT {
   }
 
   stream(options?: { connOptions?: APIConnectOptions }): ListenSpeechStream {
-    return new ListenSpeechStream(this, options?.connOptions);
+    const stream = new ListenSpeechStream(this, options?.connOptions);
+    this.streams.add(stream);
+    return stream;
+  }
+
+  /** Streams whose `run` has not ended: `finalize` reaches them. */
+  readonly streams = new Set<ListenSpeechStream>();
+  #finalizeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /**
+   * The session VAD: the learner started (true) or stopped (false) speaking. A stop asks the server to
+   * close its open segment soon, so the final comes one decode after the speech instead of whenever
+   * the server's own VAD ends the segment (seconds later, docs/2026-12-26-one-question-three-turns.md).
+   * The Node SDK never flushes an STT stream itself (project memory 63896764).
+   */
+  userSpeech(speaking: boolean, delayMs = FINALIZE_AFTER_SILENCE_MS): void {
+    clearTimeout(this.#finalizeTimer);
+    this.#finalizeTimer = undefined;
+    if (speaking) return;
+    this.#finalizeTimer = setTimeout(() => this.finalize(), delayMs);
+    this.#finalizeTimer.unref?.();
+  }
+
+  /** `Finalize` on every open stream (a framework flush is `Finalize`). A stream already ending is skipped. */
+  finalize(): void {
+    for (const stream of this.streams) {
+      try {
+        stream.flush();
+      } catch {
+        // Its input is closed: the stream is ending and has nothing left to finalize.
+      }
+    }
   }
 }
 
@@ -308,7 +347,10 @@ export class ListenSpeechStream extends stt.SpeechStream {
           receivedSamples += pcm.length / 2;
           sendAudio(pcm);
         }
-        else if (isOpen()) ws!.send(JSON.stringify({ type: "Finalize" }));
+        else if (isOpen()) {
+          ws!.send(JSON.stringify({ type: "Finalize" }));
+          log(`Finalize at ${(receivedSamples / SAMPLE_RATE).toFixed(2)}s`);
+        }
       }
       inputEnded = true;
       if (isOpen()) ws!.send(JSON.stringify({ type: "CloseStream" }));
@@ -339,7 +381,7 @@ export class ListenSpeechStream extends stt.SpeechStream {
                 const now = Date.now();
                 const w = audioWindow(message, socketStartSec, clock);
                 const at = (ms: number) => ((ms - clock[0]!.wallMs) / 1000).toFixed(2);
-                log(`${message.is_final ? "final" : "first partial"} ${text.length}ch audio ${at(w.startMs)}–${at(w.endMs)}s lag ${((now - w.endMs) / 1000).toFixed(2)}s`);
+                log(`${message.is_final ? (message.from_finalize ? "final (Finalize)" : "final") : "first partial"} ${text.length}ch audio ${at(w.startMs)}–${at(w.endMs)}s lag ${((now - w.endMs) / 1000).toFixed(2)}s`);
                 const verdict = message.is_final ? (this.#owner.guard?.onFinal(text, w, now) ?? "forward") : "forward";
                 if (verdict !== "forward") {
                   if (verdict === "drop") log(`dropped final (${text.length}ch): no learner speech in ${at(w.startMs)}–${at(w.endMs)}s`);
@@ -371,6 +413,7 @@ export class ListenSpeechStream extends stt.SpeechStream {
       }
       log(`done in ${((Date.now() - t0) / 1000).toFixed(1)}s, ${finals} finals`);
     } finally {
+      this.#owner.streams.delete(this);
       ws?.close();
     }
   }

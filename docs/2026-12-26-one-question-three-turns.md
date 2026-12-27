@@ -137,6 +137,32 @@ Do not use option 5 as the fix. It makes every turn slower, and it does not fix 
 - Also open: the session gave no audio window for "We'll be right back.". If its window starts within
   600 ms of the learner's speech, the guard does not drop it.
 
+### 5.2 First lesson on the guard, and step 4 (2026-12-27)
+
+Session `RM_Doyx5EVVp2Xu` (09:32 UTC) was the first lesson with the guard:
+
+- The question "Ok. Let's move to robustness immediately." came as one final and was one turn.
+- STT-B then sent 2 more finals for the end of that speech: "Inmediatamente." (lag 18.3 s) and a
+  9-character final (lag 23.4 s). Their reported windows were 0.34 s and 0.12 s, inside the
+  learner's speech, so the guard let them through. Each one interrupted the answer.
+- The partials were only 0.6–1.1 s behind real time, so the server keeps up (not cause B). The
+  server's segments were the problem (cause A): segment 1 opened about 5 s before the learner spoke,
+  and segment 2 stayed open for about 18 s.
+
+Step 4, built on branch `kanban/stt-b-finalize`:
+
+- `ListenSTT.userSpeech(speaking)` gets the session VAD's events from `agent.ts`. On a stop, it waits
+  `FINALIZE_AFTER_SILENCE_MS` (200 ms; the VAD has already waited about 550 ms of silence) and then
+  calls `finalize()`, which flushes every open stream. The plugin sends a flush as `Finalize`. New
+  speech cancels the timer.
+- Each `Finalize` is logged as `[stt-b …] Finalize at Xs`. The final that answers it is logged as
+  `final (Finalize)`.
+- The STT-B server's own test measured a final 1.05 s after `Finalize` (its README, gate 8).
+- Checks: `pnpm --filter voice-worker check` passes 340 properties. With the timer turned off, 2 of
+  them fail. `pnpm typecheck` and `pnpm lint` pass.
+- Not tested yet: a real lesson. Expected: finals about 1 s after the learner stops, and no late
+  tail finals.
+
 ## 6. How to test locally, without the production Mac worker
 
 The Mac worker `tutor-local` is production, and it deploys only through CI. Do not run or restart
