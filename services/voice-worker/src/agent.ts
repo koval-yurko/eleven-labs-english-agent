@@ -46,6 +46,8 @@ import { wireAutoContinue } from "./auto-continue-wiring.ts";
 import { Backend, LEDGER_BATCH_SIZE } from "./backend.ts";
 import { createLlmFor, resolveLlmProfile } from "@tutor/llm/llm-profiles";
 import { createSttFor, resolveSttProfile } from "./stt-profiles.ts";
+import { ListenSTT } from "./listen-stt.ts";
+import { TurnGuard } from "./turn-guard.ts";
 import { QwenTTS } from "./qwen-tts.ts";
 import { createTtsFor, resolveTtsProfile } from "./tts-profiles.ts";
 import { TtsBTTS } from "./tts-b.ts";
@@ -151,9 +153,14 @@ const NO_VOICE_MESSAGE =
  * The tutor, with its TTS node watched: text in, audio out, and a report when a reply that had
  * something to say produced no audio (`speech-watch.ts`). Everything else is the framework's own
  * default node — this adds a tap on either side of it and changes nothing about the audio.
+ *
+ * With an STT whose finals come late (STT-B), a committed turn first waits for the learner's speech
+ * that has no final yet, and takes that text into the same message (`turn-guard.ts`).
  */
 class TutorAgent extends voice.Agent {
   readonly #onSpeech: (outcome: SpeechOutcome) => void;
+  /** Set when the STT is STT-B; see `turn-guard.ts`. */
+  turnGuard?: TurnGuard;
 
   constructor(
     options: ConstructorParameters<typeof voice.Agent>[0],
@@ -167,6 +174,12 @@ class TutorAgent extends voice.Agent {
     const tap = tapSpeech(this.#onSpeech);
     const audio = await voice.Agent.default.ttsNode(this, tap.text(text), modelSettings);
     return audio ? ReadableStream.from(tap.audio(audio)) : null;
+  }
+
+  override async onUserTurnCompleted(...[, newMessage]: Parameters<voice.Agent["onUserTurnCompleted"]>) {
+    if (!this.turnGuard) return;
+    const { text } = await this.turnGuard.complete();
+    if (text) newMessage.content = [`${newMessage.textContent ?? ""} ${text}`.trim()];
   }
 }
 
@@ -316,6 +329,12 @@ export default defineAgent({
     if (voiceTts instanceof VoiceboxTTS) voiceTts.warm();
     // Start TTS-B now, at the same time as the LLM: each container takes minutes to start (report §11).
     if (voiceTts instanceof TtsBTTS) void voiceTts.wake();
+    // STT-B finals come seconds late: one utterance must stay one turn (docs/2026-12-26-one-question-three-turns.md).
+    const turnGuard = voiceStt instanceof ListenSTT ? new TurnGuard() : undefined;
+    if (turnGuard) {
+      (voiceStt as ListenSTT).guard = turnGuard;
+      agent.turnGuard = turnGuard;
+    }
     const session = new voice.AgentSession({
       // A Voicebox STT loads its model in `prewarm()`, which the session calls when the agent starts.
       stt: voiceStt,
@@ -367,6 +386,7 @@ export default defineAgent({
     const at = (ms: number) => `${((ms - startedAtMs) / 1000).toFixed(2)}s`;
     session.on(voice.AgentSessionEventTypes.UserStateChanged, ({ newState, createdAt }) => {
       ledger.userSpeech(newState === "speaking", createdAt);
+      turnGuard?.userSpeech(newState === "speaking", createdAt);
       console.log(`[timeline] ${at(createdAt)} user ${newState}`);
     });
     session.on(voice.AgentSessionEventTypes.UserInputTranscribed, ({ transcript, isFinal, createdAt }) => {

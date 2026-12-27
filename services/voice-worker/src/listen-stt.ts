@@ -19,13 +19,20 @@
  * that arrives while a socket connects is held (up to 30 s) and sent first once it is ready. An open
  * socket keeps the GPU busy, so no keep-alive.
  *
- * Logs `[stt-b …]` lines: timing and counts, never the learner's words.
+ * Logs `[stt-b …]` lines: timing and counts, never the learner's words. Each final, and the first
+ * partial of a segment, logs its audio window (seconds since the stream's first frame) and its lag
+ * (how long after that audio ended it arrived).
+ *
+ * With a `guard` (`turn-guard.ts`), every final is asked about before it reaches the framework: a
+ * final with no learner speech is dropped, and one the guard absorbs into a waiting turn is not
+ * sent either. Either way the segment still ends with END_OF_SPEECH if it was opened.
  */
 import { randomUUID } from "node:crypto";
 import { APIConnectionError, APIStatusError, type APIConnectOptions, type AudioBuffer, stt } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
 import { sleep, Waker, WAKE_LIMIT_MS } from "@tutor/llm/wake";
 import WebSocket from "ws";
+import type { AudioWindow, TurnGuard } from "./turn-guard.ts";
 
 const SAMPLE_RATE = 16000;
 /** How long one connection attempt may wait for `Status ready` (the gateway itself gives up at 280 s). */
@@ -89,6 +96,8 @@ export class ListenSTT extends stt.STT {
   label = "stt-b.ListenSTT";
   readonly opts: ListenSttOptions;
   readonly waker: Waker;
+  /** Set by the worker: decides about each final before the framework sees it. */
+  guard?: TurnGuard;
 
   constructor(opts: ListenSttOptions) {
     super({ streaming: true, interimResults: true });
@@ -215,6 +224,29 @@ export function resultEvents(message: ListenResults, offset: number, fallbackLan
   return { events: [...events, { type: stt.SpeechEventType.FINAL_TRANSCRIPT, alternatives: [data] }, { type: stt.SpeechEventType.END_OF_SPEECH }], speaking: false };
 }
 
+/** Where a sample of the stream sits on the wall clock. Frames arrive live, so one point per gap is enough. */
+export interface ClockPoint {
+  sample: number;
+  wallMs: number;
+}
+
+/** A frame this much later than its sample count predicts starts a new clock point: a muted mic sends no frames. */
+export const CLOCK_GAP_MS = 250;
+
+/** The wall time of stream second `sec`, from the last clock point at or before it. */
+export function wallAt(clock: readonly ClockPoint[], sec: number): number {
+  const sample = sec * SAMPLE_RATE;
+  let point = clock[0]!;
+  for (const p of clock) if (p.sample <= sample) point = p;
+  return point.wallMs + ((sample - point.sample) / SAMPLE_RATE) * 1000;
+}
+
+/** The wall-clock audio a Results message covers. `socketStartSec`: where the socket's first sample sits on the stream's clock. */
+export function audioWindow(message: ListenResults, socketStartSec: number, clock: readonly ClockPoint[]): AudioWindow {
+  const start = socketStartSec + (message.start ?? 0);
+  return { startMs: wallAt(clock, start), endMs: wallAt(clock, start + (message.duration ?? 0)) };
+}
+
 export class ListenSpeechStream extends stt.SpeechStream {
   label = "stt-b.ListenSpeechStream";
   readonly #owner: ListenSTT;
@@ -235,6 +267,9 @@ export class ListenSpeechStream extends stt.SpeechStream {
     let inputEnded = false;
     let finals = 0;
     let speaking = false;
+    // Stream samples → wall clock (see wallAt); a point at the first frame and after each gap.
+    const clock: ClockPoint[] = [];
+    let receivedSamples = 0;
     const put = (event: stt.SpeechEvent) => {
       if (!this.queue.closed) this.queue.put(event);
     };
@@ -264,7 +299,15 @@ export class ListenSpeechStream extends stt.SpeechStream {
     // One sender for the whole stream: it writes to whichever socket is open now.
     const sender = (async () => {
       for await (const input of this.input) {
-        if (input !== ListenSpeechStream.FLUSH_SENTINEL) sendAudio(pcmBytes(input));
+        if (input !== ListenSpeechStream.FLUSH_SENTINEL) {
+          const now = Date.now();
+          const last = clock.at(-1);
+          if (!last || now - wallAt([last], receivedSamples / SAMPLE_RATE) > CLOCK_GAP_MS) clock.push({ sample: receivedSamples, wallMs: now });
+          if (clock.length > 200) clock.splice(1, 1);
+          const pcm = pcmBytes(input);
+          receivedSamples += pcm.length / 2;
+          sendAudio(pcm);
+        }
         else if (isOpen()) ws!.send(JSON.stringify({ type: "Finalize" }));
       }
       inputEnded = true;
@@ -277,7 +320,8 @@ export class ListenSpeechStream extends stt.SpeechStream {
       while ((!inputEnded || pending.length > 0) && !this.abortSignal.aborted) {
         ws = await this.#owner.connect(this.abortSignal, log);
         // `start` in Results counts from this socket's first sample.
-        const offset = this.startTimeOffset + clockSamples / SAMPLE_RATE;
+        const socketStartSec = clockSamples / SAMPLE_RATE;
+        const offset = this.startTimeOffset + socketStartSec;
         if (pending.length > 0) log(`sending ${(pendingBytes / 2 / SAMPLE_RATE).toFixed(1)}s of audio held while connecting`);
         for (const pcm of pending.splice(0)) sendAudio(pcm);
         pendingBytes = 0;
@@ -290,6 +334,21 @@ export class ListenSpeechStream extends stt.SpeechStream {
             if (isBinary) return;
             const message = parse(data);
             if (message.type === "Results") {
+              const text = message.channel?.alternatives?.[0]?.transcript?.trim() ?? "";
+              if (text && clock.length > 0 && (message.is_final || !speaking)) {
+                const now = Date.now();
+                const w = audioWindow(message, socketStartSec, clock);
+                const at = (ms: number) => ((ms - clock[0]!.wallMs) / 1000).toFixed(2);
+                log(`${message.is_final ? "final" : "first partial"} ${text.length}ch audio ${at(w.startMs)}–${at(w.endMs)}s lag ${((now - w.endMs) / 1000).toFixed(2)}s`);
+                const verdict = message.is_final ? (this.#owner.guard?.onFinal(text, w, now) ?? "forward") : "forward";
+                if (verdict !== "forward") {
+                  if (verdict === "drop") log(`dropped final (${text.length}ch): no learner speech in ${at(w.startMs)}–${at(w.endMs)}s`);
+                  else log(`final (${text.length}ch) absorbed into the waiting turn`);
+                  if (speaking) put({ type: stt.SpeechEventType.END_OF_SPEECH });
+                  speaking = false;
+                  return;
+                }
+              }
               const out = resultEvents(message, offset, fallbackLanguage, speaking);
               speaking = out.speaking;
               if (message.is_final && out.events.length > 0) finals += 1;

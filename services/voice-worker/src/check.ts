@@ -46,7 +46,8 @@ import { llm as lkllm } from "@livekit/agents";
 import { z } from "zod";
 import { splitOptions } from "./profile-options.ts";
 import { InteractionsSTT, STT_A_KEEP_ALIVE_MS } from "./interactions-stt.ts";
-import { ListenSTT, resultEvents } from "./listen-stt.ts";
+import { ListenSTT, audioWindow, resultEvents, wallAt } from "./listen-stt.ts";
+import { GATE_CAP_AFTER_SPEECH_MS, SPEECH_SLACK_MS, TurnGuard, hadSpeech } from "./turn-guard.ts";
 import { LOCAL_MAC_STT_URL, STT_A_URL, STT_B_URL } from "./stt-profiles.ts";
 import { Waker, wakerOf } from "@tutor/llm/wake";
 
@@ -1608,6 +1609,129 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
   eq("stt-b: a flush is Finalize; the end of input goes to the new socket as CloseStream", [sockets[0]!.texts, sockets[1]!.texts], [["Finalize"], ["CloseStream"]]);
   ok("stt-b: audio after the reconnect reaches the new socket", sockets[1]!.bytes > 0);
   eq("stt-b: an empty partial yields nothing", resultEvents({ type: "Results", is_final: false, channel: { alternatives: [{ transcript: " " }] } }, 0, "", false).events, []);
+  server.close();
+}
+
+// The turn guard (turn-guard.ts): STT-B finals come seconds late, and each final that reaches the SDK is
+// its own turn and interrupts the tutor. A final with no learner speech is dropped; a turn committed
+// while speech still has no final waits for it and absorbs it (docs/2026-12-26-one-question-three-turns.md).
+{
+  const quiet = { log: () => undefined };
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  eq("guard: the approved defaults (600 ms slack, 4 s cap)", [SPEECH_SLACK_MS, GATE_CAP_AFTER_SPEECH_MS], [600, 4000]);
+  eq("guard: audioWindow puts a result on the wall clock", audioWindow({ start: 1.5, duration: 2 }, 10, [{ sample: 0, wallMs: 1000 }]), { startMs: 12_500, endMs: 14_500 });
+  // A 30 s mute after 5 s of audio: the phone sent no frames, so the next sample is 30 s later on the wall clock.
+  const muted = [{ sample: 0, wallMs: 1000 }, { sample: 5 * 16000, wallMs: 36_000 }];
+  eq("guard: after a mute, audio maps past the gap; audio before it keeps its time", [wallAt(muted, 6), wallAt(muted, 2)], [37_000, 3000]);
+  const spans = [{ startMs: 1000, endMs: 2000 }];
+  eq("guard: hadSpeech — overlap, a gap wider than the slack, a gap inside the slack, an open span",
+    [hadSpeech(spans, { startMs: 1500, endMs: 2500 }, 600, 9000), hadSpeech(spans, { startMs: 2700, endMs: 4000 }, 600, 9000),
+      hadSpeech(spans, { startMs: 2500, endMs: 4000 }, 600, 9000), hadSpeech([{ startMs: 5000 }], { startMs: 8000, endMs: 8500 }, 600, 9000)],
+    [true, false, true, true]);
+
+  const g = new TurnGuard(quiet);
+  const t = Date.now();
+  g.userSpeech(true, t - 3000);
+  g.userSpeech(false, t - 2000);
+  eq("guard: a final with no learner speech is dropped, one with speech goes on",
+    [g.onFinal("We'll be right back.", { startMs: t - 1000, endMs: t }, t), g.onFinal("Hello", { startMs: t - 3000, endMs: t - 2000 }, t)], ["drop", "forward"]);
+  eq("guard: with no VAD span at all, finals go on (fail open)", new TurnGuard(quiet).onFinal("Hello", { startMs: t - 1000, endMs: t }, t), "forward");
+  // The VAD reports the end after its silence window: 650 ms after the real end, which the final reaches.
+  const late = new TurnGuard(quiet);
+  late.userSpeech(true, t - 2000);
+  late.userSpeech(false, t);
+  late.onFinal("A whole question", { startMs: t - 2000, endMs: t - 650 }, t);
+  eq("guard: a final that ends at the real end covers a span the VAD closed 650 ms later", (await late.complete()).waitedMs < 20, true);
+
+  // RM_rAdRjVcBMwaG on its own times: "Would you" (02.76–03.26), a pause, "please repeat…" (03.95–07.12).
+  // The second span ended 3.8 s ago, so with the real 4 s cap the turn may wait 200 ms more.
+  const T = Date.now() - 10_920;
+  const s = new TurnGuard(quiet);
+  s.userSpeech(true, T + 2760);
+  s.userSpeech(false, T + 3260);
+  s.userSpeech(true, T + 3950);
+  s.userSpeech(false, T + 7120);
+  eq("guard: session replay — the fragment goes to the SDK and commits a turn", s.onFinal("Would you", { startMs: T + 2700, endMs: T + 3300 }, Date.now()), "forward");
+  const turn = s.complete();
+  await sleep(50);
+  eq("guard: session replay — the rest of the question is absorbed, not a second turn", s.onFinal("Please repeat one more time all words we have.", { startMs: T + 3950, endMs: T + 7100 }, Date.now()), "absorb");
+  const merged = await turn;
+  eq("guard: session replay — one message with the whole question", [merged.text, merged.merged], ["Please repeat one more time all words we have.", 1]);
+  ok(`guard: session replay — the turn waited only for that final (${merged.waitedMs} ms)`, merged.waitedMs >= 40 && merged.waitedMs < 200);
+  eq("guard: session replay — the hallucination after the speech is dropped", s.onFinal("We'll be right back.", { startMs: T + 8000, endMs: T + 10_900 }, Date.now()), "drop");
+
+  const two = new TurnGuard(quiet);
+  const n = Date.now();
+  two.userSpeech(true, n - 5000);
+  two.userSpeech(false, n - 4000);
+  two.onFinal("What is robustness?", { startMs: n - 5000, endMs: n - 4000 }, n);
+  const first = await two.complete();
+  eq("guard: a question with its final does not wait", [first.text, first.waitedMs < 20], ["", true]);
+  two.userSpeech(true, n - 1000);
+  two.userSpeech(false, n - 500);
+  eq("guard: the next question after a pause is its own turn", two.onFinal("And faith?", { startMs: n - 1000, endMs: n - 500 }, Date.now()), "forward");
+
+  const capped = new TurnGuard({ ...quiet, capMs: 100 });
+  capped.userSpeech(true, Date.now() - 400);
+  capped.userSpeech(false, Date.now());
+  const gaveUp = await capped.complete();
+  ok(`guard: no final — the turn goes on when the cap ends (${gaveUp.waitedMs} ms, no text)`, gaveUp.text === "" && gaveUp.waitedMs >= 80 && gaveUp.waitedMs < 300);
+  eq("guard: a final after the cap is not absorbed: it reaches the SDK", capped.onFinal("late", { startMs: Date.now() - 400, endMs: Date.now() }, Date.now()), "forward");
+
+  const open = new TurnGuard({ ...quiet, capMs: 300 });
+  const o = Date.now();
+  open.userSpeech(true, o);
+  const waitingOpen = open.complete();
+  await sleep(30);
+  open.userSpeech(false, Date.now());
+  await sleep(30);
+  eq("guard: still speaking at the commit — its final is absorbed once it comes", open.onFinal("the rest", { startMs: o, endMs: Date.now() - 30 }, Date.now()), "absorb");
+  eq("guard: still speaking at the commit — merged into the turn", (await waitingOpen).text, "the rest");
+
+  const fresh = new TurnGuard({ ...quiet, capMs: 1500 });
+  const a = Date.now();
+  fresh.userSpeech(true, a - 2000);
+  fresh.userSpeech(false, a - 1000);
+  const waitingA = fresh.complete();
+  await sleep(10);
+  const b = Date.now();
+  fresh.userSpeech(true, b);
+  fresh.userSpeech(false, b + 30);
+  eq("guard: new speech during the wait is not absorbed into the old turn", fresh.onFinal("a new question", { startMs: b, endMs: b + 30 }, Date.now()), "forward");
+  eq("guard: the old speech's final is absorbed", fresh.onFinal("the old one", { startMs: a - 2000, endMs: a - 1000 }, Date.now()), "absorb");
+  eq("guard: only the old speech joins the turn", (await waitingA).text, "the old one");
+
+  // The plugin: a final the guard drops never reaches the framework; the open segment still ends.
+  const server = new WebSocketServer({ port: 0 });
+  await new Promise((r) => server.once("listening", r));
+  server.on("connection", (ws) => {
+    const results = (text: string, isFinal: boolean) =>
+      ws.send(JSON.stringify({ type: "Results", is_final: isFinal, start: 0, duration: 0.02, channel: { alternatives: [{ transcript: text, language: "en", confidence: 1 }] } }));
+    ws.send(JSON.stringify({ type: "Status", state: "ready" }));
+    let sent = false;
+    ws.on("message", (_data, isBinary) => {
+      if (!isBinary || sent) return;
+      sent = true;
+      results("We'll", false);
+      results("We'll be right back.", true);
+    });
+  });
+  const guarded = new ListenSTT({ baseUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}/modal`, apiKey: "k", model: "whisper-large-v3-turbo" });
+  guarded.guard = new TurnGuard(quiet);
+  guarded.guard.userSpeech(true, Date.now() - 60_000);
+  guarded.guard.userSpeech(false, Date.now() - 59_000);
+  const gs = guarded.stream();
+  const got: stt.SpeechEvent[] = [];
+  const draining = (async () => {
+    for await (const event of gs) got.push(event);
+  })();
+  gs.pushFrame(new AudioFrame(new Int16Array(320).fill(100), 16000, 1, 320));
+  for (let i = 0; i < 100 && got.length < 3; i += 1) await sleep(20);
+  gs.endInput();
+  await Promise.race([draining, sleep(500)]);
+  gs.close();
+  const E = stt.SpeechEventType;
+  eq("guard: plugin — a dropped final does not reach the framework; the segment still ends", got.map((e) => e.type), [E.START_OF_SPEECH, E.INTERIM_TRANSCRIPT, E.END_OF_SPEECH]);
   server.close();
 }
 
