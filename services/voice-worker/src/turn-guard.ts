@@ -72,6 +72,8 @@ export class TurnGuard {
   readonly capMs: number;
   readonly maxWaitMs: number;
   readonly #log: (message: string) => void;
+  /** Called with each absorbed final: the SDK never sees it, so whatever it does with a final is the caller's job. */
+  onAbsorbed?: (text: string) => void;
   #spans: Span[] = [];
   /** Finals that reached the SDK or were absorbed; a dropped one covers nothing. */
   #finals: AudioWindow[] = [];
@@ -105,6 +107,7 @@ export class TurnGuard {
     if (waiting && hadSpeech(waiting.spans, w, this.slackMs, nowMs)) {
       waiting.texts.push(text);
       waiting.wake();
+      this.onAbsorbed?.(text);
       return "absorb";
     }
     return "forward";

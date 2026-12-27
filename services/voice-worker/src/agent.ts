@@ -342,6 +342,20 @@ export default defineAgent({
       turnHandling: turnHandlingFor(metadata.turnPlan, sttProfile.profile.finalLagMs),
     });
 
+    // The SDK publishes the learner's captions from the finals it sees; an absorbed one it never sees.
+    if (turnGuard) {
+      turnGuard.onAbsorbed = (transcript) => {
+        session.emit(voice.AgentSessionEventTypes.UserInputTranscribed, {
+          type: "user_input_transcribed",
+          transcript,
+          isFinal: true,
+          itemId: null,
+          speakerId: null,
+          language: null,
+          createdAt: Date.now(),
+        });
+      };
+    }
     if (metadata.autoContinue) autoContinue = wireAutoContinue(session, agent);
     session.on(voice.AgentSessionEventTypes.MetricsCollected, ({ metrics }) => {
       if (metrics.type !== "llm_metrics") return;

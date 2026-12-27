@@ -1652,6 +1652,8 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
   s.userSpeech(true, T + 3950);
   s.userSpeech(false, T + 7120);
   eq("guard: session replay — the fragment goes to the SDK and commits a turn", s.onFinal("Would you", { startMs: T + 2700, endMs: T + 3300 }, Date.now()), "forward");
+  const absorbed: string[] = [];
+  s.onAbsorbed = (text) => absorbed.push(text);
   const turn = s.complete();
   await sleep(50);
   eq("guard: session replay — the rest of the question is absorbed, not a second turn", s.onFinal("Please repeat one more time all words we have.", { startMs: T + 3950, endMs: T + 7100 }, Date.now()), "absorb");
@@ -1659,6 +1661,7 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
   eq("guard: session replay — one message with the whole question", [merged.text, merged.merged], ["Please repeat one more time all words we have.", 1]);
   ok(`guard: session replay — the turn waited only for that final (${merged.waitedMs} ms)`, merged.waitedMs >= 40 && merged.waitedMs < 200);
   eq("guard: session replay — the hallucination after the speech is dropped", s.onFinal("We'll be right back.", { startMs: T + 8000, endMs: T + 10_900 }, Date.now()), "drop");
+  eq("guard: session replay — only the absorbed final is handed back for the captions", absorbed, ["Please repeat one more time all words we have."]);
 
   const two = new TurnGuard(quiet);
   const n = Date.now();
