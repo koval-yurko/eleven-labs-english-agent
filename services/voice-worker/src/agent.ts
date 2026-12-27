@@ -401,6 +401,7 @@ export default defineAgent({
     session.on(voice.AgentSessionEventTypes.UserStateChanged, ({ newState, createdAt }) => {
       ledger.userSpeech(newState === "speaking", createdAt);
       turnGuard?.userSpeech(newState === "speaking", createdAt);
+      if (voiceStt instanceof ListenSTT) voiceStt.userSpeech(newState === "speaking");
       console.log(`[timeline] ${at(createdAt)} user ${newState}`);
     });
     session.on(voice.AgentSessionEventTypes.UserInputTranscribed, ({ transcript, isFinal, createdAt }) => {

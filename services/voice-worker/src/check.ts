@@ -1738,6 +1738,51 @@ eq("routing: worker local is the Mac agent", livekitAgentName("local"), LIVEKIT_
   server.close();
 }
 
+// Finalize at the local end of speech (step 4 of docs/2026-12-26-one-question-three-turns.md): the session
+// VAD's stop sends Finalize to STT-B after a short delay, new speech cancels it, a closed stream is skipped.
+{
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const texts: string[] = [];
+  const server = new WebSocketServer({ port: 0 });
+  await new Promise((r) => server.once("listening", r));
+  server.on("connection", (ws) => {
+    ws.send(JSON.stringify({ type: "Status", state: "ready" }));
+    ws.on("message", (data, isBinary) => {
+      if (!isBinary) texts.push((JSON.parse(data.toString()) as { type: string }).type);
+    });
+  });
+  const fin = new ListenSTT({ baseUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}/modal`, apiKey: "k", model: "whisper-large-v3-turbo" });
+  const fs = fin.stream();
+  const drain = (async () => {
+    for await (const _event of fs) void _event;
+  })();
+  fs.pushFrame(new AudioFrame(new Int16Array(320).fill(100), 16000, 1, 320));
+  for (let i = 0; i < 50 && texts.length === 0 && fin.streams.size === 1; i += 1) await sleep(10);
+  await sleep(50);
+  fin.userSpeech(false, 30);
+  await sleep(120);
+  eq("finalize: the VAD's end of speech sends Finalize after the delay", texts, ["Finalize"]);
+  fin.userSpeech(false, 60);
+  await sleep(20);
+  fin.userSpeech(true);
+  await sleep(120);
+  eq("finalize: speech within the delay cancels it", texts, ["Finalize"]);
+  eq("finalize: the open stream is tracked", fin.streams.size, 1);
+  fs.endInput();
+  await Promise.race([drain, sleep(500)]);
+  fs.close();
+  await sleep(50);
+  let threw = false;
+  try {
+    fin.finalize();
+  } catch {
+    threw = true;
+  }
+  ok("finalize: a stream that ended is skipped without a throw", !threw && !texts.slice(1).includes("Finalize"));
+  eq("finalize: a stream that ended leaves the set", fin.streams.size, 0);
+  server.close();
+}
+
 // The STT profiles of our own endpoints: each needs its key and names its gateway.
 {
   const saved = { ...process.env };
