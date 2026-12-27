@@ -5,7 +5,7 @@ Date: 2026-12-26. Status: research, no code changes. Card: "Prompt v4.8 flow".
 Session: `RM_rAdRjVcBMwaG` (job `AJ_YYCTocHQWXdZ`, Mac worker `tutor-local`, 2026-12-25 23:48–23:49 UTC).
 Stack in this session: words-4.8. STT `local-mac-stt-b` is STT-B Whisper large-v3 turbo, streaming
 over `/v1/listen` on the Mac. TTS `local-mac-tts-b` is TTS-B Qwen3-TTS on the same Mac. The LLM is
-Claude Sonnet. The turn plan is `patient` (endpointing `minDelay` 800 ms, `maxDelay` 4000 ms).
+Claude Sonnet. The turn plan is `patient` (endpointing `minDelay` 800 ms, `maxDelay` 4000 ms at the time; 2500 ms since §5.3).
 `turnHandlingFor` sets interruption `minWords` to 0, because the profile has `finalLagMs` 2100.
 
 ## 1. What the learner did and what the tutor did
@@ -162,6 +162,36 @@ Step 4, built on branch `kanban/stt-b-finalize`:
   them fail. `pnpm typecheck` and `pnpm lint` pass.
 - Not tested yet: a real lesson. Expected: finals about 1 s after the learner stops, and no late
   tail finals.
+
+### 5.3 Step 4 in a real lesson, and a shorter maxDelay (2026-12-27)
+
+Session `RM_Sd9LDK77XLzT` (13:00 UTC) was the first lesson with `Finalize`:
+
+- Every final answered a `Finalize`. The lag was 0.52–1.44 s after the audio ended (usually about
+  0.6 s), down from 6.7–23 s. There were no late tail finals.
+- The turn guard joined the parts of one utterance 5 times (waits of 0.2–0.8 s). New turns came only
+  when the learner spoke over the tutor.
+- The time from the learner's stop to the tutor's voice was usually 2.3–3.0 s (it was 9–14 s).
+
+Three turns still waited the full 4 s. The turn detector is LiveKit's audio model
+`turn-detector-v1` (language `ru`, unlikely threshold 0.36):
+
+| Case | End-of-turn probability | Wait |
+|---|---|---|
+| 3 slow turns | 0.30, 0.11, 0.16 | `maxDelay` 4.0 s |
+| Normal turns | 0.60–0.78 | `minDelay` 0.8 s |
+| 6 real thinking pauses (the learner went on) | 0.05–0.27 | the learner spoke again 0.3–1.35 s after the VAD's end |
+
+Thinking pauses and finished mixed-language turns get the same low scores, so a threshold cannot
+separate them. The fix is a shorter low-score wait: patient `maxDelay` 4000 → 2500 ms (normal
+2000 ms, eager 1500 ms, to keep the plan ladder). Every LiveKit lesson uses patient. The longest
+thinking pause ended about 1.9 s after the speech, so 2.5 s keeps about 0.6 s of margin. To measure
+it, count `eot≈2500ms` in the `[ledger]` lines, and `user_resumed` waits longer than 2.5 s.
+
+Not changed: a lower Russian threshold (it would cut 2 of the 6 thinking pauses), forcing English,
+editing the transcript text (the detector works on audio), and STT turn mode. Separate problems seen
+in the same lesson: one TTS first byte took 4.1 s, and Whisper wrote "Продолжение следует..." on
+pauses and heard "add a word" as "award".
 
 ## 6. How to test locally, without the production Mac worker
 

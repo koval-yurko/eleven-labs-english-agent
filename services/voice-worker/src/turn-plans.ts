@@ -17,17 +17,22 @@ export type TurnPlan = NonNullable<LiveKitDispatchMetadata["turnPlan"]>;
 type TurnHandling = NonNullable<voice.AgentSessionOptions["turnHandling"]>;
 
 export const TURN_PLANS = {
-  /** Learners who stop mid-sentence to search for a word. words-3.x runs on this one. */
+  /**
+   * Learners who stop mid-sentence to search for a word. Every LiveKit lesson runs on this one (none
+   * names a plan). maxDelay is what a turn waits when the turn detector thinks the sentence goes on:
+   * 4 s made mixed Russian/English answers wait the full 4 s, while real thinking pauses ended within
+   * ~1.9 s of the speech (RM_Sd9LDK77XLzT, docs/2026-12-26-one-question-three-turns.md §5.3).
+   */
   patient: {
-    endpointing: { minDelay: 800, maxDelay: 4000 },
+    endpointing: { minDelay: 800, maxDelay: 2500 },
     interruption: { minDuration: 800, minWords: 2 },
   },
   normal: {
-    endpointing: { minDelay: 500, maxDelay: 3000 },
+    endpointing: { minDelay: 500, maxDelay: 2000 },
     interruption: { minDuration: 500, minWords: 1 },
   },
   eager: {
-    endpointing: { minDelay: 300, maxDelay: 2000 },
+    endpointing: { minDelay: 300, maxDelay: 1500 },
     interruption: { minDuration: 300, minWords: 0 },
   },
 } as const satisfies Record<TurnPlan, TurnHandling>;
